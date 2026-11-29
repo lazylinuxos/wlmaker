@@ -21,7 +21,9 @@
 #ifndef __IDLE_H__
 #define __IDLE_H__
 
+#include <libbase/libbase.h>
 #include <stdbool.h>
+#include <stdint.h>
 
 /** Forward declaration: Idle monitor handle. */
 typedef struct _wlmaker_idle_monitor_t wlmaker_idle_monitor_t;
@@ -77,12 +79,26 @@ bool wlmaker_idle_monitor_lock(wlmaker_idle_monitor_t *idle_monitor_ptr);
 void wlmaker_idle_monitor_inhibit(wlmaker_idle_monitor_t *idle_monitor_ptr);
 
 /**
- * Uninhibits locking: Decreases the counter. If 0, and no other inhibitors
- * found, an expired idle timer will lock.
+ * Uninhibits locking: Decreases the counter. When it reaches 0, the idle
+ * timer starts again: The idle time counts from the end of the inhibit.
  *
  * @param idle_monitor_ptr
  */
 void wlmaker_idle_monitor_uninhibit(wlmaker_idle_monitor_t *idle_monitor_ptr);
+
+/**
+ * Parses the 'SettingsFile' of 'ScreenLock': A line `LockAfter=<seconds>`
+ * (0: never lock on inactivity). Other lines are ignored.
+ *
+ * @param text_ptr
+ * @param seconds_ptr         Set to the seconds, if found.
+ *
+ * @return true if a valid `LockAfter=` line was found.
+ */
+bool wlmaker_idle_parse_settings(const char *text_ptr, int64_t *seconds_ptr);
+
+/** Unit test cases. */
+extern const bs_test_set_t wlmaker_idle_test_set;
 
 #ifdef __cplusplus
 }  // extern "C"

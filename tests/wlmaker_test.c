@@ -45,6 +45,7 @@
 #include "window_attributes.h"
 #include "dockapp_prefs.h"
 #include "i18n.h"
+#include "idle.h"
 #include "dockapps.h"
 #include "layer_panel.h"
 #include "lock_mgr.h"
@@ -91,6 +92,7 @@ int main(int argc, const char **argv)
         &wlmaker_corner_test_set,
         &wlmaker_dialog_test_set,
         &wlmaker_locate_pointer_test_set,
+        &wlmaker_idle_test_set,
         &wlmaker_force_close_test_set,
         &wlmaker_dnd_test_set,
         &wlmaker_drawer_test_set,
