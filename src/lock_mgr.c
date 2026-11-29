@@ -570,6 +570,11 @@ void _wlmaker_lock_output_update(
     wlmaker_lock_t *lock_ptr = ud_ptr;
     wlmaker_lock_output_t *lock_output_ptr = output_ptr;
 
+    // An output added while locked has no lock surface until the client
+    // creates one; that surface gets configured and placed when it comes.
+    if (NULL == lock_output_ptr->wlr_session_lock_surface_v1_ptr ||
+        NULL == lock_output_ptr->wlmtk_surface_ptr) return;
+
     // The output dimensions may have changed. Send a configure().
     lock_ptr->injected_surface_configure(
         lock_output_ptr->wlr_session_lock_surface_v1_ptr,
@@ -779,6 +784,7 @@ static void test_lock_multi_output(bs_test_t *test_ptr);
 static void test_lock_takeover(bs_test_t *test_ptr);
 static void test_lock_refuse(bs_test_t *test_ptr);
 static void test_lock_ends_grabs(bs_test_t *test_ptr);
+static void test_lock_output_without_surface(bs_test_t *test_ptr);
 
 static uint32_t _mock_wlr_session_lock_surface_v1_configure(
     struct wlr_session_lock_surface_v1 *lock_surface,
@@ -797,6 +803,7 @@ const bs_test_case_t wlmaker_lock_mgr_test_cases[] = {
     { true, "lock_takeover", test_lock_takeover },
     { true, "lock_refuse", test_lock_refuse },
     { true, "lock_ends_grabs", test_lock_ends_grabs },
+    { true, "lock_output_without_surface", test_lock_output_without_surface },
     BS_TEST_CASE_SENTINEL()
 };
 
@@ -1455,6 +1462,73 @@ void test_lock_ends_grabs(bs_test_t *test_ptr)
     wlmtk_desktop_destroy(server.desktop_ptr);
     wl_display_destroy(server.wl_display_ptr);
     close(fds[1]);
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * An output added while locked has no lock surface until the client creates
+ * one. A layout change in between (the output comes back from sleep, another
+ * one is moved) must not touch the missing surface.
+ */
+void test_lock_output_without_surface(bs_test_t *test_ptr)
+{
+    wlmaker_server_t server = { .wl_display_ptr = wl_display_create() };
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, server.wl_display_ptr);
+    server.wlr_output_layout_ptr = wlr_output_layout_create(
+        server.wl_display_ptr);
+    struct wlr_output o1 = { .width = 1024, .height = 768, .scale = 1 };
+    wlmtk_test_wlr_output_init(&o1);
+    wlr_output_layout_add_auto(server.wlr_output_layout_ptr, &o1);
+    struct wlmtk_desktop_style ds = {};
+    server.desktop_ptr = wlmtk_desktop_create(NULL, &ds, server.wlr_output_layout_ptr);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, server.desktop_ptr);
+
+    struct wlr_session_lock_v1 wlr_session_lock_v1 = {};
+    _init_test_session_lock(&wlr_session_lock_v1);
+    wlmaker_lock_t *lock_ptr = _wlmaker_lock_create(
+        &wlr_session_lock_v1,
+        server.wlr_output_layout_ptr,
+        NULL,
+        server.desktop_ptr,
+        _mock_wlr_session_lock_surface_v1_configure,
+        _mock_wlr_session_lock_v1_send_locked);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, lock_ptr);
+
+    struct wlr_surface wlr_surface = {};
+    _init_test_surface(&wlr_surface);
+    struct wlr_session_lock_surface_v1 lock_surface = {
+        .surface = &wlr_surface,
+        .output = &o1,
+    };
+    wl_signal_init(&lock_surface.events.destroy);
+    _mock_configure_serial = 42;
+    wl_signal_emit(&wlr_session_lock_v1.events.new_surface, &lock_surface);
+
+    // A second output appears: no lock surface for it yet. Then the layout
+    // changes again (both outputs get an update).
+    struct wlr_output o2 = { .width = 800, .height = 600, .scale = 1 };
+    wlmtk_test_wlr_output_init(&o2);
+    wlr_output_layout_add_auto(server.wlr_output_layout_ptr, &o2);
+    wlr_output_layout_add(server.wlr_output_layout_ptr, &o2, 2000, 0);
+    wlr_output_layout_add(server.wlr_output_layout_ptr, &o1, 0, 100);
+
+    // The surface for the second output still gets configured once it comes.
+    struct wlr_surface wlr_surface2 = {};
+    _init_test_surface(&wlr_surface2);
+    struct wlr_session_lock_surface_v1 lock_surface2 = {
+        .surface = &wlr_surface2,
+        .output = &o2,
+    };
+    wl_signal_init(&lock_surface2.events.destroy);
+    wl_signal_emit(&wlr_session_lock_v1.events.new_surface, &lock_surface2);
+    BS_TEST_VERIFY_EQ(test_ptr, &lock_surface2, _mock_configure_lock_surface);
+    BS_TEST_VERIFY_EQ(test_ptr, 800, _mock_configure_width);
+    BS_TEST_VERIFY_EQ(test_ptr, 600, _mock_configure_height);
+
+    _wlmaker_lock_destroy(lock_ptr);
+    wlr_output_layout_remove(server.wlr_output_layout_ptr, &o2);
+    wlmtk_desktop_destroy(server.desktop_ptr);
+    wl_display_destroy(server.wl_display_ptr);
 }
 
 /* == End of lock_mgr.c ==================================================== */
