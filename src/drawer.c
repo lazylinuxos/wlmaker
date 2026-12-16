@@ -329,13 +329,8 @@ void wlmaker_drawer_update_position(wlmaker_drawer_t *drawer_ptr)
     int margin_width = drawer_ptr->server_ptr->style_ptr->dock.margin.width;
     wlmtk_dock_positioning_t pos = *wlmtk_dock_get_positioning(
         drawer_ptr->row_ptr);
-    wlmaker_dock_place_t place;
-    if (wlmaker_clip_get_place(drawer_ptr->server_ptr, true, &place)) {
-        // Away from the Dock's edge, wherever it is parked: Comparing the
-        // tile to the middle of the whole output picks the wrong side when
-        // a shelf takes part of the output.
-        pos.anchor = place.edge;
-    }
+    uint32_t side = wlmaker_clip_dock_side(drawer_ptr->server_ptr);
+    if (0 != side) pos.anchor = side;
     // Next to the drawer's tile, away from the Dock's edge.
     switch (pos.anchor) {
     case WLR_EDGE_RIGHT:
