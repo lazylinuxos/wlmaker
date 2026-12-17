@@ -165,6 +165,17 @@ void wlmtk_container_raise_element_to_top(
     wlmtk_element_t *element_ptr);
 
 /**
+ * Lowers `element_ptr` to the bottom of the container. The counterpart to
+ * @ref wlmtk_container_raise_element_to_top.
+ *
+ * @param container_ptr
+ * @param element_ptr
+ */
+void wlmtk_container_lower_element_to_bottom(
+    wlmtk_container_t *container_ptr,
+    wlmtk_element_t *element_ptr);
+
+/**
  * Requests that `element_ptr` be given pointer focus from `container_ptr`.
  *
  * @param container_ptr

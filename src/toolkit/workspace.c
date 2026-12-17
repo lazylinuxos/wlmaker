@@ -961,6 +961,60 @@ void wlmtk_workspace_raise_window(
 }
 
 /* ------------------------------------------------------------------------- */
+void wlmtk_workspace_lower_window(
+    wlmtk_workspace_t *workspace_ptr,
+    wlmtk_window_t *window_ptr)
+{
+    BS_ASSERT(workspace_ptr == wlmtk_window_get_workspace(window_ptr));
+    if (wlmtk_window_element(window_ptr)->parent_container_ptr !=
+        &workspace_ptr->window_container) return;
+
+    bs_dllist_remove(&workspace_ptr->windows,
+                     wlmtk_dlnode_from_window(window_ptr));
+    bs_dllist_push_back(&workspace_ptr->windows,
+                        wlmtk_dlnode_from_window(window_ptr));
+    wlmtk_container_lower_element_to_bottom(&workspace_ptr->window_container,
+                                            wlmtk_window_element(window_ptr));
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmtk_workspace_raise_lower_window(
+    wlmtk_workspace_t *workspace_ptr,
+    wlmtk_window_t *window_ptr)
+{
+    BS_ASSERT(workspace_ptr == wlmtk_window_get_workspace(window_ptr));
+    wlmtk_element_t *element_ptr = wlmtk_window_element(window_ptr);
+    if (wlmtk_window_is_minimized(window_ptr) ||
+        element_ptr->parent_container_ptr != &workspace_ptr->window_container) {
+        wlmtk_workspace_raise_window(workspace_ptr, window_ptr);
+        return;
+    }
+
+    // As Window Maker's wRaiseLowerFrame: Raised if a window above overlaps
+    // it, else lowered. A full-screen window does not count.
+    struct wlr_box box = wlmtk_window_get_bounding_box(window_ptr);
+    for (bs_dllist_node_t *dlnode_ptr =
+             workspace_ptr->window_container.elements.head_ptr;
+         NULL != dlnode_ptr &&
+             dlnode_ptr != wlmtk_dlnode_from_element(element_ptr);
+         dlnode_ptr = dlnode_ptr->next_ptr) {
+        wlmtk_element_t *above_element_ptr =
+            wlmtk_element_from_dlnode(dlnode_ptr);
+        wlmtk_window_t *above_ptr = wlmtk_window_from_element(
+            above_element_ptr);
+        if (!above_element_ptr->visible ||
+            wlmtk_window_is_fullscreen(above_ptr)) continue;
+        struct wlr_box above_box = wlmtk_window_get_bounding_box(above_ptr);
+        struct wlr_box intersection;
+        if (wlr_box_intersection(&intersection, &box, &above_box)) {
+            wlmtk_workspace_raise_window(workspace_ptr, window_ptr);
+            return;
+        }
+    }
+    wlmtk_workspace_lower_window(workspace_ptr, window_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
 void wlmtk_workspace_minimize_window(
     wlmtk_workspace_t *workspace_ptr,
     wlmtk_window_t *window_ptr)
@@ -1885,6 +1939,7 @@ static void test_multi_output_reposition(bs_test_t *test_ptr);
 static void test_output_windows(bs_test_t *test_ptr);
 static void test_send(bs_test_t *test_ptr);
 static void test_window_position(bs_test_t *test_ptr);
+static void test_raise_lower(bs_test_t *test_ptr);
 static void test_reposition(bs_test_t *test_ptr);
 static void test_fullscreen_keeps_activation(bs_test_t *test_ptr);
 static void test_fullscreen_stacking(bs_test_t *test_ptr);
@@ -1915,6 +1970,7 @@ static const bs_test_case_t _wlmtk_workspace_test_cases[] = {
     { 1, "output_windows", test_output_windows },
     { 1, "send", test_send },
     { 1, "window_position", test_window_position },
+    { 1, "raise_lower", test_raise_lower },
     { 1, "reposition", test_reposition },
     { 1, "fullscreen_keeps_activation", test_fullscreen_keeps_activation },
     { 1, "fullscreen_stacking", test_fullscreen_stacking },
@@ -2633,6 +2689,23 @@ void test_activate_cycling(bs_test_t *test_ptr)
     BS_TEST_VERIFY_EQ(
         test_ptr, wlmtk_dlnode_from_window(w1), windows_ptr->head_ptr);
 
+    // Raise & lower: At the top, goes to the bottom. The activated window
+    // remains. See test_raise_lower for raising.
+    wlmtk_window_t *activated_ptr = wlmtk_workspace_get_activated_window(
+        ws_ptr);
+    wlmtk_workspace_raise_lower_window(ws_ptr, w1);
+    BS_TEST_VERIFY_EQ(
+        test_ptr, wlmtk_dlnode_from_window(w1), windows_ptr->tail_ptr);
+    BS_TEST_VERIFY_EQ(
+        test_ptr,
+        wlmtk_dlnode_from_element(wlmtk_window_element(w1)),
+        ws_ptr->window_container.elements.tail_ptr);
+    BS_TEST_VERIFY_EQ(
+        test_ptr, activated_ptr, wlmtk_workspace_get_activated_window(ws_ptr));
+    wlmtk_workspace_raise_window(ws_ptr, w1);
+    BS_TEST_VERIFY_EQ(
+        test_ptr, wlmtk_dlnode_from_window(w1), windows_ptr->head_ptr);
+
     wlmtk_workspace_unmap_window(ws_ptr, w3);
     wlmtk_workspace_unmap_window(ws_ptr, w2);
     wlmtk_workspace_unmap_window(ws_ptr, w1);
@@ -3027,6 +3100,89 @@ void test_window_position(bs_test_t *test_ptr)
         if (NULL != fe[i]) wlmtk_element_destroy(&fe[i]->element);
     }
 
+    wlr_output_layout_remove(c_ptr->wlr_output_layout_ptr, &o1);
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * Raise & lower: Raises the window if one above overlaps it, else lowers it.
+ * As Window Maker's wRaiseLowerFrame.
+ */
+void test_raise_lower(bs_test_t *test_ptr)
+{
+    struct _wlmtk_workspace_test_context *c_ptr = bs_test_context(test_ptr);
+    wlmtk_workspace_t *ws_ptr = c_ptr->workspace_ptr;
+    bs_dllist_t *elements_ptr = &ws_ptr->window_container.elements;
+
+    struct wlr_output o1 = { .width = 800, .height = 600, .scale = 1 };
+    wlmtk_test_wlr_output_init(&o1);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(
+        test_ptr,
+        NULL,
+        wlr_output_layout_add(c_ptr->wlr_output_layout_ptr, &o1, 0, 0));
+    wlmtk_workspace_refresh_output_layout(ws_ptr);
+
+    // A and B overlap, C is apart. Mapped in that order: C, B, A from top.
+    static const int pos[3][2] = { { 0, 0 }, { 50, 50 }, { 400, 0 } };
+    wlmtk_fake_element_t *fe[3] = {};
+    wlmtk_window_t *w[3] = {};
+    for (int i = 0; i < 3; ++i) {
+        fe[i] = wlmtk_fake_element_create();
+        BS_TEST_VERIFY_NEQ(test_ptr, NULL, fe[i]);
+        if (bs_test_failed(test_ptr)) break;
+        wlmtk_fake_element_set_dimensions(fe[i], 100, 100);
+        w[i] = wlmtk_test_window_create(&fe[i]->element);
+        BS_TEST_VERIFY_NEQ(test_ptr, NULL, w[i]);
+        if (bs_test_failed(test_ptr)) break;
+        wlmtk_window_placement_hint_t hint = {
+            .has_position = true, .x = pos[i][0], .y = pos[i][1] };
+        wlmtk_workspace_map_window_with_hint(ws_ptr, w[i], &hint);
+        WLMTK_TEST_VERIFY_WLRBOX_EQ(
+            test_ptr, pos[i][0], pos[i][1], 100, 100,
+            wlmtk_window_get_bounding_box(w[i]));
+    }
+
+    if (!bs_test_failed(test_ptr)) {
+        wlmtk_element_t *b_ptr = wlmtk_window_element(w[1]);
+        wlmtk_window_t *activated_ptr = wlmtk_workspace_get_activated_window(
+            ws_ptr);
+        // Only C is above B, and does not overlap it: B is lowered.
+        wlmtk_workspace_raise_lower_window(ws_ptr, w[1]);
+        BS_TEST_VERIFY_EQ(
+            test_ptr, wlmtk_dlnode_from_element(b_ptr), elements_ptr->tail_ptr);
+        BS_TEST_VERIFY_EQ(
+            test_ptr, wlmtk_dlnode_from_window(w[1]),
+            wlmtk_workspace_get_windows_dllist(ws_ptr)->tail_ptr);
+        // Now A is above B, and overlaps it: B is raised.
+        wlmtk_workspace_raise_lower_window(ws_ptr, w[1]);
+        BS_TEST_VERIFY_EQ(
+            test_ptr, wlmtk_dlnode_from_element(b_ptr), elements_ptr->head_ptr);
+        BS_TEST_VERIFY_EQ(
+            test_ptr, wlmtk_dlnode_from_window(w[1]),
+            wlmtk_workspace_get_windows_dllist(ws_ptr)->head_ptr);
+        // At the top: Lowered.
+        wlmtk_workspace_raise_lower_window(ws_ptr, w[1]);
+        BS_TEST_VERIFY_EQ(
+            test_ptr, wlmtk_dlnode_from_element(b_ptr), elements_ptr->tail_ptr);
+        BS_TEST_VERIFY_EQ(
+            test_ptr, activated_ptr,
+            wlmtk_workspace_get_activated_window(ws_ptr));
+
+        // C, at the top and apart from all: Lowered.
+        wlmtk_workspace_raise_lower_window(ws_ptr, w[2]);
+        BS_TEST_VERIFY_EQ(
+            test_ptr,
+            wlmtk_dlnode_from_element(wlmtk_window_element(w[2])),
+            elements_ptr->tail_ptr);
+    }
+
+    for (int i = 0; i < 3; ++i) {
+        if (NULL != w[i]) {
+            wlmtk_workspace_unmap_window(ws_ptr, w[i]);
+            wlmtk_window_destroy(w[i]);
+        }
+        if (NULL != fe[i]) wlmtk_element_destroy(&fe[i]->element);
+    }
     wlr_output_layout_remove(c_ptr->wlr_output_layout_ptr, &o1);
 }
 
@@ -3522,6 +3678,34 @@ void test_fullscreen_stacking(bs_test_t *test_ptr)
     BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_window_is_activated(w3));
     BS_TEST_VERIFY_EQ(
         test_ptr, fs_ptr, wlmtk_window_element(w1)->parent_container_ptr);
+
+    // w4: Also on o2, above w3, that it overlaps. Raise & lower takes it to
+    // the bottom: The full-screen w1, above both, does not count. Again, it
+    // comes back above w3.
+    wlmtk_fake_element_t *fe4_ptr = wlmtk_fake_element_create();
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, fe4_ptr);
+    wlmtk_fake_element_set_dimensions(fe4_ptr, 100, 100);
+    wlmtk_window_t *w4 = wlmtk_test_window_create(&fe4_ptr->element);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, w4);
+    wlmtk_workspace_map_window_with_hint(ws_ptr, w4, &hint);
+    BS_TEST_VERIFY_EQ(
+        test_ptr, fs_ptr, wlmtk_window_element(w1)->parent_container_ptr);
+    BS_TEST_VERIFY_EQ(
+        test_ptr,
+        wlmtk_dlnode_from_element(wlmtk_window_element(w4)),
+        wc_ptr->elements.head_ptr);
+    wlmtk_workspace_raise_lower_window(ws_ptr, w4);
+    BS_TEST_VERIFY_EQ(
+        test_ptr,
+        wlmtk_dlnode_from_element(wlmtk_window_element(w4)),
+        wc_ptr->elements.tail_ptr);
+    wlmtk_workspace_raise_lower_window(ws_ptr, w4);
+    BS_TEST_VERIFY_EQ(
+        test_ptr,
+        wlmtk_dlnode_from_element(wlmtk_window_element(w4)),
+        wc_ptr->elements.head_ptr);
+    wlmtk_workspace_unmap_window(ws_ptr, w4);
+    wlmtk_window_destroy(w4);
 
     // Unmap w3: The fullscreen w1 is the topmost window, gets activated.
     wlmtk_workspace_unmap_window(ws_ptr, w3);

@@ -377,6 +377,23 @@ void wlmtk_workspace_activate_next_window(
     wlmtk_workspace_t *workspace_ptr);
 
 /**
+ * Lowers `window_ptr`: Will show it below all other windows. It stays
+ * activated, if it was. A fullscreen window is not lowered.
+ */
+void wlmtk_workspace_lower_window(
+    wlmtk_workspace_t *workspace_ptr,
+    wlmtk_window_t *window_ptr);
+
+/**
+ * Raises `window_ptr` if another visible window above overlaps it, and lowers
+ * it otherwise. As Window Maker's RaiseLowerKey. Full-screen windows do not
+ * count. A minimized window is restored.
+ */
+void wlmtk_workspace_raise_lower_window(
+    wlmtk_workspace_t *workspace_ptr,
+    wlmtk_window_t *window_ptr);
+
+/**
  * Raises `window_ptr`: Will show it atop all other windows. A minimized
  * window is restored.
  */
