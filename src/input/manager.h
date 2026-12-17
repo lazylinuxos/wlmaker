@@ -37,6 +37,7 @@
 
 struct wl_display;
 struct wlr_backend;
+struct wlr_keyboard;
 struct wlr_output_layout;
 struct wlr_seat;
 struct xkb_keymap;
@@ -96,6 +97,8 @@ struct wlmim_keybinding_combo {
     xkb_keysym_t              keysym;
     /** Whether to ignore case when matching. */
     bool                      ignore_case;
+    /** Whether the callback runs repeatedly, while the key is held. */
+    bool                      repeat;
 };
 
 /**
@@ -454,6 +457,73 @@ bool wlmim_process_key(
     wlmim_t *input_manager_ptr,
     xkb_keysym_t keysym,
     uint32_t modifiers);
+
+/** @return Whether the binding that ran last is to repeat while held. */
+bool wlmim_key_repeats(wlmim_t *input_manager_ptr);
+
+/**
+ * Runs the repeating binding once more, see @ref wlmim_key_repeats.
+ *
+ * @param input_manager_ptr
+ * @param wlr_keyboard_ptr    The keyboard asking. Another one's key binding
+ *                            does not repeat for it.
+ *
+ * @return false if it is gone, or not used any more: The repeat is over.
+ */
+bool wlmim_repeat_key(
+    wlmim_t *input_manager_ptr,
+    struct wlr_keyboard *wlr_keyboard_ptr);
+
+/**
+ * Ends the repeat.
+ *
+ * @param input_manager_ptr
+ * @param wlr_keyboard_ptr    Only if this keyboard's. NULL for any.
+ */
+void wlmim_end_key_repeat(
+    wlmim_t *input_manager_ptr,
+    struct wlr_keyboard *wlr_keyboard_ptr);
+
+/** The keyboard that `wlmim_process_key` is running for. NULL if none. */
+void wlmim_set_event_keyboard(
+    wlmim_t *input_manager_ptr,
+    struct wlr_keyboard *wlr_keyboard_ptr,
+    uint32_t time_msec);
+
+/**
+ * Types a key combo into the focused surface, as if from the keyboard whose
+ * key is being processed. For use from a key binding's callback. Else, as
+ * from the seat's keyboard. If the layout in effect has no key for `keysym`,
+ * another layout's is typed.
+ *
+ * @param input_manager_ptr
+ * @param modifiers           See `enum wlr_keyboard_modifiers`.
+ * @param keysym
+ *
+ * @return false if there's no focused surface, or no such key.
+ */
+bool wlmim_send_combo(
+    wlmim_t *input_manager_ptr,
+    uint32_t modifiers,
+    xkb_keysym_t keysym);
+
+/**
+ * Tells whether the focused client composes by a table of its own, see
+ * @ref WLMIM_ACUTE_CEDILLA_CHROMIUM.
+ */
+typedef bool (*wlmim_own_compose_callback_t)(void *ud_ptr);
+
+/** Sets the callback to tell about clients that ignore the locale. */
+void wlmim_set_own_compose_callback(
+    wlmim_t *input_manager_ptr,
+    wlmim_own_compose_callback_t callback,
+    void *ud_ptr);
+
+/** @return Whether acute and C are to give a cedilla, right now. */
+bool wlmim_acute_cedilla(wlmim_t *input_manager_ptr);
+
+/** @return The seat's acute accent held back, see `struct wlmim_acute`. */
+struct wlmim_acute *wlmim_acute_state(wlmim_t *input_manager_ptr);
 
 /** @return A pointer to @ref _wlmim_t::cursor_options. */
 const struct wlmim_cursor_options *wlmim_cursor_options(

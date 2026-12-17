@@ -25,6 +25,7 @@
 #include "cursor.h"
 #include "manager.h"
 #include "pointer.h"
+#include "key_send.h"
 #include "keyboard.h"
 
 #if !defined(TEST_DATA_DIR)
@@ -38,6 +39,7 @@ int main(int argc, const char **argv)
     const bs_test_param_t params = { .test_data_dir_ptr = TEST_DATA_DIR };
     const bs_test_set_t* sets[] = {
         &wlmim_cursor_test_set,
+        &wlmim_key_send_test_set,
         &wlmim_keyboard_test_set,
         &wlmim_pointer_test_set,
         &wlmim_test_set,

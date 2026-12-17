@@ -46,6 +46,19 @@ will take precedence over the `XkbRMLVO` configuration.
   * `Delay` (required): Delay before initiating repeats, in milliseconds.
   * `Rate` (required): Repeats per second, once `Delay` has expired.
 
+* `AcuteCedilla`: Where the acute accent followed by C gives a cedilla (ç), as
+  Brazilian Portuguese has it: `Never` (the default: the clients compose),
+  `Chromium` (in Chromium and Electron applications, whose table ignores the
+  locale) or `Always`.
+
+* `Devices`: An array of dictionaries, for keyboards that need a keymap of
+  their own. The first one that matches applies.
+  * `Match` (required): The USB device's `vendor:product` (`"0430:0005"`), or a
+    pattern for the device's name (`"ACME *"`).
+  * `Model`, `Layout`, `Variant`: Replace the value of `XkbRMLVO`. A `Layout`
+    also drops the `Variant` of `XkbRMLVO`: It is for another layout.
+  * `AddOptions`: Options to add to these of `XkbRMLVO`.
+
 Example:
 @snippet{trimleft} etc/ExampleConfig.plist Keyboard
 
@@ -78,6 +91,18 @@ combination to a wlmaker action. The dictionary may be empty.
 See @ref wlmim_keyboard_modifiers for the supported modifiers.
 
 See @ref wlmaker_action_desc for the list of permitted actions.
+
+The value is the action, or an array with the action and its argument. With
+`Repeat` as third element, the action runs repeatedly while the key is held:
+`(Execute, "volume up", Repeat)`. By the keyboard's `Repeat` delay and rate,
+but at most 10 times per second.
+
+`(AppKey, "Copy")` runs what the rules in `big-wm/app-keys.conf` have for that
+key and the application in focus, see @ref app_keys.h. The files are read
+once with the key bindings: Changes apply after `ReloadConfiguration`.
+
+While the session is locked, only the bindings for locking, for the virtual
+terminals and for the volume and brightness keys run. No wheel binding runs.
 
 Example:
 @snippet{trimleft} etc/ExampleConfig.plist KeyBindings

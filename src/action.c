@@ -36,9 +36,17 @@
 #define WLR_USE_UNSTABLE
 #include <wlr/types/wlr_cursor.h>
 #include <wlr/types/wlr_keyboard.h>
+#include <wlr/types/wlr_compositor.h>
+#include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_pointer.h>
+#include <wlr/types/wlr_scene.h>
+#include <wlr/types/wlr_seat.h>
+#if defined(WLMAKER_HAVE_XWAYLAND)
+#include <wlr/xwayland/xwayland.h>
+#endif  // defined(WLMAKER_HAVE_XWAYLAND)
 #undef WLR_USE_UNSTABLE
 
+#include "app_keys.h"
 #include "backend/backend.h"
 #include "config.h"
 #include "default_configuration.h"
@@ -63,6 +71,8 @@ struct _wlmaker_action_handle_t {
     wlmaker_server_t          *server_ptr;
     /** Whether to add 'Logo' to the bindings. */
     bool                      add_logo;
+    /** Rules for AppKey. Loaded with the first such binding. */
+    wlmaker_app_keys_t        *app_keys_ptr;
 };
 
 /** Pseudo-keys for the wheel. Bound like keys, eg. "Ctrl+Alt+WheelUp". */
@@ -110,7 +120,18 @@ static bool _wlmaker_keybindings_bind_item(
 
 static bool _wlmaker_action_bound_callback(
     const struct wlmim_keybinding_combo *binding_ptr);
-
+static bool _wlmaker_action_locked(wlmaker_action_handle_t *handle_ptr);
+static bool _wlmaker_action_permitted_when_locked(
+    const struct wlmim_keybinding_combo *combo_ptr,
+    wlmaker_action_t action,
+    bool add_logo);
+static bool _wlmaker_action_app_key(
+    wlmaker_action_handle_t *handle_ptr,
+    const char *name_ptr);
+static bool _wlmaker_action_own_compose(void *ud_ptr);
+static wlmtk_window_t *_wlmaker_action_focused_window(
+    wlmaker_server_t *server_ptr,
+    bool *other_ptr);
 
 static void _wlmaker_action_reload_idle(void *data_ptr);
 static bool _wlmaker_action_workspace_index(
@@ -144,6 +165,7 @@ const bspl_enum_desc_t wlmaker_action_desc[] = {
 
     BSPL_ENUM("WindowRaise", WLMAKER_ACTION_WINDOW_RAISE),
     BSPL_ENUM("WindowLower", WLMAKER_ACTION_WINDOW_LOWER),
+    BSPL_ENUM("WindowRaiseLower", WLMAKER_ACTION_WINDOW_RAISE_LOWER),
     BSPL_ENUM("WindowToggleFullscreen", WLMAKER_ACTION_WINDOW_TOGGLE_FULLSCREEN),
     BSPL_ENUM("WindowToggleMaximized", WLMAKER_ACTION_WINDOW_TOGGLE_MAXIMIZED),
 
@@ -160,6 +182,9 @@ const bspl_enum_desc_t wlmaker_action_desc[] = {
     BSPL_ENUM("WindowToWorkspace", WLMAKER_ACTION_WINDOW_TO_WORKSPACE),
 
     BSPL_ENUM("RootMenu", WLMAKER_ACTION_ROOT_MENU),
+
+    // By application: ("AppKey", "Copy"). See app_keys.h.
+    BSPL_ENUM("AppKey", WLMAKER_ACTION_APP_KEY),
 
     BSPL_ENUM("ThemeLoadFromFile", WLMAKER_ACTION_THEME_LOAD_FROM_FILE),
     BSPL_ENUM("ReloadConfiguration", WLMAKER_ACTION_RELOAD_CONFIGURATION),
@@ -221,6 +246,12 @@ wlmaker_action_handle_t *wlmaker_action_bind_keys(
     if (NULL == handle_ptr) return NULL;
     handle_ptr->server_ptr = server_ptr;
     handle_ptr->add_logo = add_logo;
+    if (NULL != server_ptr) {
+        wlmim_set_own_compose_callback(
+            server_ptr->input_manager_ptr,
+            _wlmaker_action_own_compose,
+            server_ptr);
+    }
 
     if (wlmaker_action_bind_more_keys(handle_ptr, keybindings_dict_ptr)) {
         return handle_ptr;
@@ -257,6 +288,9 @@ void wlmaker_action_unbind_keys(wlmaker_action_handle_t *handle_ptr)
         free(binding_ptr);
     }
 
+    if (NULL != handle_ptr->app_keys_ptr) {
+        wlmaker_app_keys_destroy(handle_ptr->app_keys_ptr);
+    }
     free(handle_ptr);
 }
 
@@ -366,13 +400,23 @@ void wlmaker_action_execute(wlmaker_server_t *server_ptr,
         break;
 
     case WLMAKER_ACTION_WINDOW_RAISE:
-        // TODO(kaeser@gubbe.ch): (re)implement using toolkit.
-        bs_log(BS_WARNING, "Raise window: Unimplemented.");
+    case WLMAKER_ACTION_WINDOW_LOWER:
+    case WLMAKER_ACTION_WINDOW_RAISE_LOWER:
+        workspace_ptr = wlmtk_desktop_get_current_workspace(
+            server_ptr->desktop_ptr);
+        window_ptr = wlmtk_workspace_get_activated_window(workspace_ptr);
+        if (NULL == window_ptr) break;
+        if (WLMAKER_ACTION_WINDOW_RAISE == action) {
+            wlmtk_workspace_raise_window(workspace_ptr, window_ptr);
+        } else if (WLMAKER_ACTION_WINDOW_LOWER == action) {
+            wlmtk_workspace_lower_window(workspace_ptr, window_ptr);
+        } else {
+            wlmtk_workspace_raise_lower_window(workspace_ptr, window_ptr);
+        }
         break;
 
-    case WLMAKER_ACTION_WINDOW_LOWER:
-        // TODO(kaeser@gubbe.ch): (re)implement using toolkit.
-        bs_log(BS_WARNING, "Lower window: Unimplemented.");
+    case WLMAKER_ACTION_APP_KEY:
+        _wlmaker_action_app_key(server_ptr->action_handle_ptr, arg_ptr);
         break;
 
     case WLMAKER_ACTION_WINDOW_TOGGLE_FULLSCREEN:
@@ -613,9 +657,11 @@ bool _wlmaker_keybindings_bind_item(
     char *action_arg_ptr = NULL;
 
     // Extract action name and optional argument from the configuration value.
+    bool repeat = false;
     bspl_array_t *array_ptr = bspl_array_from_object(object_ptr);
     if (NULL != array_ptr) {
         // Array format: (Action, "command"). The command argument is optional.
+        // A third element "Repeat" is for running while the key is held.
         action_name_ptr = bspl_array_string_value_at(array_ptr, 0);
         if (NULL == action_name_ptr) {
             bs_log(BS_WARNING,
@@ -629,6 +675,8 @@ bool _wlmaker_keybindings_bind_item(
             action_arg_ptr = logged_strdup(arg_ptr);
             if (NULL == action_arg_ptr) return false;
         }
+        arg_ptr = bspl_array_string_value_at(array_ptr, 2);
+        repeat = NULL != arg_ptr && 0 == strcasecmp(arg_ptr, "Repeat");
     } else {
         // String format: Action name only, no argument.
         bspl_string_t *string_ptr = bspl_string_from_object(object_ptr);
@@ -678,6 +726,7 @@ bool _wlmaker_keybindings_bind_item(
     action_binding_ptr->combo.ignore_case = true;
     action_binding_ptr->combo.modifiers = modifiers;
     action_binding_ptr->combo.modifiers_mask = wlmim_modifiers_default_mask;
+    action_binding_ptr->combo.repeat = repeat;
     action_binding_ptr->axis = axis;
 
     // Wheel bindings are looked up by wlmaker_action_process_axis.
@@ -763,8 +812,15 @@ bool _wlmaker_keybindings_parse(
             *axis_ptr = axis;
         } else if (*keysym_ptr == XKB_KEY_NoSymbol &&
                    _WLMAKER_ACTION_AXIS_NONE == *axis_ptr) {
-            *keysym_ptr = xkb_keysym_to_upper(
-                xkb_keysym_from_name(token_ptr, XKB_KEYSYM_CASE_INSENSITIVE));
+            // The exact name first. Ignoring case, "XF86ScreenSaver" would
+            // be XF86Screensaver: Another keysym, that no keyboard has.
+            xkb_keysym_t keysym = xkb_keysym_from_name(
+                token_ptr, XKB_KEYSYM_NO_FLAGS);
+            if (XKB_KEY_NoSymbol == keysym) {
+                keysym = xkb_keysym_from_name(
+                    token_ptr, XKB_KEYSYM_CASE_INSENSITIVE);
+            }
+            *keysym_ptr = xkb_keysym_to_upper(keysym);
         } else {
             rv = false;
         }
@@ -815,6 +871,8 @@ bool wlmaker_action_process_axis(
     uint32_t modifiers)
 {
     if (NULL == handle_ptr) return false;
+    // While locked, the wheel is for the lock screen.
+    if (_wlmaker_action_locked(handle_ptr)) return false;
 
     // Caps Lock and Num Lock (Mod2) are states, not held modifiers.
     const uint32_t mask = (WLR_MODIFIER_SHIFT | WLR_MODIFIER_CTRL |
@@ -872,19 +930,206 @@ bool wlmaker_action_process_axis(
  *
  * @param combo_ptr
  *
- * @return true always.
+ * @return true if the key is used. false to pass it on to the client.
  */
 bool _wlmaker_action_bound_callback(
     const struct wlmim_keybinding_combo *combo_ptr)
 {
     _wlmaker_action_binding_t *action_binding_ptr = BS_CONTAINER_OF(
         combo_ptr, _wlmaker_action_binding_t, combo);
+    wlmaker_action_handle_t *handle_ptr = action_binding_ptr->handle_ptr;
 
+    // While locked, the keys are for the lock screen.
+    if (_wlmaker_action_locked(handle_ptr) &&
+        !_wlmaker_action_permitted_when_locked(
+            combo_ptr, action_binding_ptr->action,
+            handle_ptr->add_logo)) return false;
+
+    if (WLMAKER_ACTION_APP_KEY == action_binding_ptr->action) {
+        return _wlmaker_action_app_key(
+            handle_ptr, action_binding_ptr->action_arg_ptr);
+    }
     wlmaker_action_execute(
-        action_binding_ptr->handle_ptr->server_ptr,
+        handle_ptr->server_ptr,
         action_binding_ptr->action,
         action_binding_ptr->action_arg_ptr);
     return true;
+}
+
+/* ------------------------------------------------------------------------- */
+/** @return Whether the session is locked. */
+bool _wlmaker_action_locked(wlmaker_action_handle_t *handle_ptr)
+{
+    return (NULL != handle_ptr->server_ptr &&
+            NULL != handle_ptr->server_ptr->desktop_ptr &&
+            wlmtk_desktop_locked(handle_ptr->server_ptr->desktop_ptr));
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * Tells whether a key binding is to run while the session is locked: None
+ * that opens something behind the lock screen, or that acts on a window. But
+ * locking (the command restarts a lock screen that ended unexpectedly), the
+ * virtual terminals, volume and brightness.
+ *
+ * @param combo_ptr
+ * @param action
+ * @param add_logo            Whether Logo was added to all the bindings: It
+ *                            does not count, then.
+ */
+bool _wlmaker_action_permitted_when_locked(
+    const struct wlmim_keybinding_combo *combo_ptr,
+    wlmaker_action_t action,
+    bool add_logo)
+{
+    uint32_t modifiers = combo_ptr->modifiers;
+    if (add_logo) modifiers &= ~(uint32_t)WLR_MODIFIER_LOGO;
+
+    if (WLMAKER_ACTION_LOCK_SCREEN == action) return true;
+    if (WLMAKER_ACTION_SWITCH_TO_VT1 <= action &&
+        WLMAKER_ACTION_SWITCH_TO_VT12 >= action) return true;
+    if (WLMAKER_ACTION_EXECUTE != action &&
+        WLMAKER_ACTION_SHELL_EXECUTE != action) return false;
+
+    switch (combo_ptr->keysym) {
+    case XKB_KEY_XF86AudioRaiseVolume:
+    case XKB_KEY_XF86AudioLowerVolume:
+        // With Shift: Brightness, on keyboards without keys for it.
+        return 0 == (modifiers & ~(uint32_t)WLR_MODIFIER_SHIFT);
+    case XKB_KEY_XF86AudioMute:
+    case XKB_KEY_XF86AudioMicMute:
+    case XKB_KEY_XF86MonBrightnessUp:
+    case XKB_KEY_XF86MonBrightnessDown:
+        return 0 == modifiers;
+    default:
+        return false;
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * Runs the command for a key, by the application in focus. See app_keys.h.
+ *
+ * @param handle_ptr
+ * @param name_ptr            The key's name in the rules.
+ *
+ * @return false if the key is to be passed on to the client.
+ */
+bool _wlmaker_action_app_key(
+    wlmaker_action_handle_t *handle_ptr,
+    const char *name_ptr)
+{
+    if (NULL == handle_ptr || NULL == name_ptr) return false;
+    wlmaker_server_t *server_ptr = handle_ptr->server_ptr;
+    if (NULL == server_ptr || NULL == server_ptr->input_manager_ptr) {
+        return false;
+    }
+    if (NULL == handle_ptr->app_keys_ptr) {
+        handle_ptr->app_keys_ptr = wlmaker_app_keys_load();
+        if (NULL == handle_ptr->app_keys_ptr) return false;
+    }
+
+    bool other;
+    wlmtk_window_t *window_ptr = _wlmaker_action_focused_window(
+        server_ptr, &other);
+    const char *app_id_ptr = other ? "" : NULL;
+    if (NULL != window_ptr) {
+        app_id_ptr = wlmtk_window_get_app_id(window_ptr);
+        if (NULL == app_id_ptr) app_id_ptr = "";
+    }
+    const char *command_ptr = wlmaker_app_keys_lookup(
+        handle_ptr->app_keys_ptr, app_id_ptr, name_ptr);
+    if (NULL == command_ptr) return NULL == app_id_ptr;
+    if (0 == strcasecmp(command_ptr, "native")) return false;
+    if (0 == strcasecmp(command_ptr, "none")) return true;
+    if (0 == strncasecmp(command_ptr, "exec:", 5)) {
+        wlmaker_action_execute(
+            server_ptr, WLMAKER_ACTION_SHELL_EXECUTE,
+            (void*)(command_ptr + 5 + strspn(command_ptr + 5, " ")));
+        return true;
+    }
+
+    uint32_t modifiers;
+    xkb_keysym_t keysym;
+    _wlmaker_action_axis_t axis;
+    if (!_wlmaker_keybindings_parse(
+            command_ptr, &modifiers, &keysym, &axis) ||
+        XKB_KEY_NoSymbol == keysym) {
+        bs_log(BS_WARNING, "AppKey \"%s\": Invalid command \"%s\".",
+               name_ptr, command_ptr);
+        return true;
+    }
+    if (!wlmim_send_combo(server_ptr->input_manager_ptr, modifiers,
+                          xkb_keysym_to_lower(keysym))) {
+        bs_log(BS_INFO, "AppKey \"%s\": No key for \"%s\", or no focus.",
+               name_ptr, command_ptr);
+    }
+    return true;
+}
+
+/* ------------------------------------------------------------------------- */
+/** Tells the input manager whether the focused client is a Chromium. */
+bool _wlmaker_action_own_compose(void *ud_ptr)
+{
+    wlmaker_server_t *server_ptr = ud_ptr;
+    bool other;
+    if (NULL == server_ptr || NULL == server_ptr->desktop_ptr ||
+        wlmtk_desktop_locked(server_ptr->desktop_ptr)) return false;
+    wlmtk_window_t *window_ptr = _wlmaker_action_focused_window(
+        server_ptr, &other);
+    if (NULL == window_ptr) return false;
+    const wlmtk_util_client_t *client_ptr = wlmtk_window_get_client_ptr(
+        window_ptr);
+    return NULL != client_ptr && wlmaker_app_keys_is_chromium(client_ptr->pid);
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * Gets the window that the keys go to.
+ *
+ * @param server_ptr
+ * @param other_ptr           Set to whether the keys go to something that is
+ *                            not a window: A launcher, or another panel.
+ *
+ * @return The window, or NULL if there is none.
+ */
+wlmtk_window_t *_wlmaker_action_focused_window(
+    wlmaker_server_t *server_ptr,
+    bool *other_ptr)
+{
+    *other_ptr = false;
+    if (NULL == server_ptr->wlr_seat_ptr ||
+        NULL == server_ptr->desktop_ptr) return NULL;
+    struct wlr_surface *wlr_surface_ptr =
+        server_ptr->wlr_seat_ptr->keyboard_state.focused_surface;
+    wlmtk_workspace_t *workspace_ptr = wlmtk_desktop_get_current_workspace(
+        server_ptr->desktop_ptr);
+    if (NULL == wlr_surface_ptr || NULL == workspace_ptr) return NULL;
+
+    wlmtk_window_t *window_ptr = wlmtk_workspace_get_activated_window(
+        workspace_ptr);
+    if (NULL != window_ptr) {
+        const wlmtk_util_client_t *client_ptr = wlmtk_window_get_client_ptr(
+            window_ptr);
+        pid_t pid = 0;
+#if defined(WLMAKER_HAVE_XWAYLAND)
+        // The surface's client is XWayland: The X11 client's PID is the X11
+        // surface's. The window's dialogs and menus have the same.
+        struct wlr_xwayland_surface *wlr_xwayland_surface_ptr =
+            wlr_xwayland_surface_try_from_wlr_surface(wlr_surface_ptr);
+        if (NULL != wlr_xwayland_surface_ptr) {
+            pid = wlr_xwayland_surface_ptr->pid;
+        } else
+#endif  // defined(WLMAKER_HAVE_XWAYLAND)
+        {
+            wl_client_get_credentials(
+                wl_resource_get_client(wlr_surface_ptr->resource),
+                &pid, NULL, NULL);
+        }
+        if (NULL != client_ptr && client_ptr->pid == pid) return window_ptr;
+    }
+    *other_ptr = true;
+    return NULL;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -968,6 +1213,7 @@ bool wlmaker_action_theme_load_from_file(
 static void test_keybindings_parse(bs_test_t *test_ptr);
 static void test_default_keybindings(bs_test_t *test_ptr);
 static void test_keybindings_formats(bs_test_t *test_ptr);
+static void test_locked(bs_test_t *test_ptr);
 static void test_workspace_index(bs_test_t *test_ptr);
 static void test_wheel_bindings(bs_test_t *test_ptr);
 
@@ -976,6 +1222,7 @@ static const bs_test_case_t   wlmaker_action_test_cases[] = {
     { true, "parse", test_keybindings_parse },
     { true, "default_keybindings", test_default_keybindings },
     { true, "formats", test_keybindings_formats },
+    { true, "locked", test_locked },
     { true, "workspace_index", test_workspace_index },
     { true, "wheel_bindings", test_wheel_bindings },
     BS_TEST_CASE_SENTINEL()
@@ -1043,6 +1290,14 @@ void test_keybindings_parse(bs_test_t *test_ptr)
     BS_TEST_VERIFY_TRUE(
         test_ptr, _wlmaker_keybindings_parse_test("XF86AudioLowerVolume", &m, &ks));
     BS_TEST_VERIFY_EQ(test_ptr, XKB_KEY_XF86AudioLowerVolume, ks);
+
+    // Two keysyms, by case only. The exact one wins.
+    BS_TEST_VERIFY_TRUE(
+        test_ptr, _wlmaker_keybindings_parse_test("XF86ScreenSaver", &m, &ks));
+    BS_TEST_VERIFY_EQ(test_ptr, XKB_KEY_XF86ScreenSaver, ks);
+    BS_TEST_VERIFY_TRUE(
+        test_ptr, _wlmaker_keybindings_parse_test("escape", &m, &ks));
+    BS_TEST_VERIFY_EQ(test_ptr, XKB_KEY_Escape, ks);
 
     // Not peritted: Empty, just modifiers, more than one keysym.
     BS_TEST_VERIFY_FALSE(
@@ -1119,6 +1374,23 @@ void test_keybindings_formats(bs_test_t *test_ptr)
     wlmaker_action_unbind_keys(handle_ptr);
     bspl_object_unref(obj_ptr);
 
+    // Test: Array format, for running while the key is held.
+    const char *repeat_format =
+        "{ XF86AudioRaiseVolume = (Execute, \"/bin/true\", Repeat); }";
+    obj_ptr = bspl_create_object_from_plist_data(
+        (const uint8_t*)repeat_format, strlen(repeat_format));
+    BS_TEST_VERIFY_NEQ(test_ptr, NULL, obj_ptr);
+    dict_ptr = bspl_dict_from_object(obj_ptr);
+    BS_TEST_VERIFY_NEQ(test_ptr, NULL, dict_ptr);
+    handle_ptr = wlmaker_action_bind_keys(&server, dict_ptr, false);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, handle_ptr);
+    BS_TEST_VERIFY_TRUE(
+        test_ptr,
+        BS_CONTAINER_OF(handle_ptr->bindings.head_ptr,
+                        _wlmaker_action_binding_t, qnode)->combo.repeat);
+    wlmaker_action_unbind_keys(handle_ptr);
+    bspl_object_unref(obj_ptr);
+
     // Test: Array format without command argument.
     const char *array_no_arg = "{ \"Logo+q\" = (Quit); }";
     obj_ptr = bspl_create_object_from_plist_data(
@@ -1167,6 +1439,59 @@ void test_keybindings_formats(bs_test_t *test_ptr)
     bspl_object_unref(obj_ptr);
 
     wlmim_input_manager_destroy(server.input_manager_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+/** Verifies which keys run while the session is locked. */
+void test_locked(bs_test_t *test_ptr)
+{
+    static const struct {
+        const char *key_ptr; wlmaker_action_t action; bool permitted;
+    } cases[] = {
+        { "XF86ScreenSaver", WLMAKER_ACTION_LOCK_SCREEN, true },
+        { "Ctrl+Alt+F2", WLMAKER_ACTION_SWITCH_TO_VT2, true },
+        { "XF86AudioRaiseVolume", WLMAKER_ACTION_EXECUTE, true },
+        { "Shift+XF86AudioRaiseVolume", WLMAKER_ACTION_EXECUTE, true },
+        { "XF86AudioMute", WLMAKER_ACTION_SHELL_EXECUTE, true },
+        // Opens a window: Not behind the lock screen.
+        { "Shift+XF86AudioMute", WLMAKER_ACTION_EXECUTE, false },
+        { "XF86Copy", WLMAKER_ACTION_APP_KEY, false },
+        { "Logo+Return", WLMAKER_ACTION_LAUNCH_TERMINAL, false },
+        { "Alt+F2", WLMAKER_ACTION_SHELL_EXECUTE, false },
+        { "Ctrl+Alt+BackSpace", WLMAKER_ACTION_QUIT, false },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        struct wlmim_keybinding_combo combo = {};
+        BS_TEST_VERIFY_TRUE(
+            test_ptr, _wlmaker_keybindings_parse_test(
+                cases[i].key_ptr, &combo.modifiers, &combo.keysym));
+        BS_TEST_VERIFY_EQ(
+            test_ptr, cases[i].permitted,
+            _wlmaker_action_permitted_when_locked(
+                &combo, cases[i].action, false));
+    }
+
+    // With Logo added to all bindings: It does not count.
+    struct wlmim_keybinding_combo combo = {};
+    BS_TEST_VERIFY_TRUE(
+        test_ptr, _wlmaker_keybindings_parse_test(
+            "Logo+XF86AudioMute", &combo.modifiers, &combo.keysym));
+    BS_TEST_VERIFY_FALSE(
+        test_ptr, _wlmaker_action_permitted_when_locked(
+            &combo, WLMAKER_ACTION_EXECUTE, false));
+    BS_TEST_VERIFY_TRUE(
+        test_ptr, _wlmaker_action_permitted_when_locked(
+            &combo, WLMAKER_ACTION_EXECUTE, true));
+    BS_TEST_VERIFY_TRUE(
+        test_ptr, _wlmaker_keybindings_parse_test(
+            "Logo+Shift+XF86AudioLowerVolume", &combo.modifiers,
+            &combo.keysym));
+    BS_TEST_VERIFY_TRUE(
+        test_ptr, _wlmaker_action_permitted_when_locked(
+            &combo, WLMAKER_ACTION_EXECUTE, true));
+    BS_TEST_VERIFY_FALSE(
+        test_ptr, _wlmaker_action_permitted_when_locked(
+            &combo, WLMAKER_ACTION_LAUNCH_TERMINAL, true));
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1256,6 +1581,40 @@ void test_wheel_bindings(bs_test_t *test_ptr)
                             handle_ptr, &stop, ca));
     BS_TEST_VERIFY_FALSE(test_ptr, wlmaker_action_process_axis(
                              NULL, &up, ca));
+
+    // While locked: Passed on, to the lock screen.
+    struct wl_display *display_ptr = wl_display_create();
+    struct wlr_scene *wlr_scene_ptr = wlr_scene_create();
+    struct wlr_output_layout *wlr_output_layout_ptr =
+        wlr_output_layout_create(display_ptr);
+    static const struct wlmtk_desktop_style desktop_style = {};
+    static const struct wlmtk_tile_style tile_style = {};
+    server.desktop_ptr = wlmtk_desktop_create(
+        wlr_scene_ptr, &desktop_style, wlr_output_layout_ptr);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, server.desktop_ptr);
+    wlmtk_workspace_t *workspace_ptr = wlmtk_workspace_create(
+        wlr_output_layout_ptr, "w", &tile_style);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, workspace_ptr);
+    wlmtk_desktop_add_workspace(server.desktop_ptr, workspace_ptr);
+    wlmtk_container_t lock;
+    BS_TEST_VERIFY_TRUE_OR_RETURN(test_ptr, wlmtk_container_init(&lock));
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmaker_action_process_axis(
+                            handle_ptr, &up, ca));
+    BS_TEST_VERIFY_TRUE(
+        test_ptr, wlmtk_desktop_lock(server.desktop_ptr, &lock.super_element));
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmaker_action_process_axis(
+                             handle_ptr, &up, ca));
+    BS_TEST_VERIFY_TRUE(
+        test_ptr,
+        wlmtk_desktop_unlock(server.desktop_ptr, &lock.super_element));
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmaker_action_process_axis(
+                            handle_ptr, &up, ca));
+    wlmtk_container_fini(&lock);
+    wlmtk_desktop_destroy(server.desktop_ptr);
+    server.desktop_ptr = NULL;
+    wlr_output_layout_destroy(wlr_output_layout_ptr);
+    wlr_scene_node_destroy(&wlr_scene_ptr->tree.node);
+    wl_display_destroy(display_ptr);
 
     // Amounts: Notches, high-resolution parts, touchpad units.
     _wlmaker_action_axis_t axis;

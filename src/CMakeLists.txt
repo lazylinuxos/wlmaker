@@ -57,6 +57,7 @@ set(public_header_files
   dnd.h
   drawer.h
   dock_fx.h
+  app_keys.h
   appicons.h
   dock_launchers.h
   dock_menu.h
@@ -100,6 +101,7 @@ target_sources(wlmaker_lib PRIVATE
   dnd.c
   drawer.c
   dock_fx.c
+  app_keys.c
   appicons.c
   dock_launchers.c
   dock_menu.c
@@ -169,6 +171,7 @@ target_link_libraries(
   embedded_root_menu
   embedded_state
   embedded_theme
+  inih
   libbase
   libbase_plist
   wlminput_lib
