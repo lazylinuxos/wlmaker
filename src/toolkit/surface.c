@@ -372,6 +372,11 @@ bool _wlmtk_surface_init(
             &surface_ptr->surface_unmap_listener,
             _wlmtk_surface_handle_surface_unmap);
         surface_ptr->wlr_surface_ptr->data = surface_ptr;
+
+        // XWayland associates a window with a surface that may have been
+        // drawn already: The next commit can be a long time away.
+        surface_ptr->committed_width = wlr_surface_ptr->current.width;
+        surface_ptr->committed_height = wlr_surface_ptr->current.height;
     }
 
     return true;
@@ -1162,6 +1167,14 @@ void test_dimensions(bs_test_t *test_ptr)
         test_ptr, 0, 0, 640, 480,
         wlmtk_element_get_dimensions_box(wlmtk_surface_element(s)));
 
+    wlmtk_surface_destroy(s);
+
+    // The wlr_surface has its size already, and may not commit again.
+    s = wlmtk_surface_create(&wlr_surface, NULL);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, s);
+    WLMTK_TEST_VERIFY_WLRBOX_EQ(
+        test_ptr, 0, 0, 640, 480,
+        wlmtk_element_get_dimensions_box(wlmtk_surface_element(s)));
     wlmtk_surface_destroy(s);
 }
 

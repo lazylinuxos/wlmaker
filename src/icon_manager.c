@@ -1736,11 +1736,10 @@ wlmaker_toplevel_icon_t *wlmaker_icon_manager_adopt_xwayland_surface(
         &toplevel_icon_ptr->wlr_surface_ptr->events.destroy,
         &toplevel_icon_ptr->surface_destroy_listener,
         handle_surface_destroy);
-    if (NULL != toplevel_icon_ptr->wlr_surface_ptr->buffer) {
-        wlmtk_tile_set_content(
-            &toplevel_icon_ptr->super_tile,
-            wlmtk_surface_element(toplevel_icon_ptr->content_surface_ptr));
-    }
+    // Drawn already: As for a commit, which may not come for a while.
+    handle_surface_commit(
+        &toplevel_icon_ptr->surface_commit_listener,
+        toplevel_icon_ptr->wlr_surface_ptr);
     return toplevel_icon_ptr;
 #else  // defined(WLMAKER_HAVE_XWAYLAND)
     (void)icon_manager_ptr;
