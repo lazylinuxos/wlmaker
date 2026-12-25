@@ -109,6 +109,9 @@ bs_dllist_node_t *wlmbe_dlnode_from_output(wlmbe_output_t *output_ptr);
 /** Returns the @ref wlmbe_output_t for @ref wlmbe_output_t::dlnode. */
 wlmbe_output_t *wlmbe_output_from_dlnode(bs_dllist_node_t *dlnode_ptr);
 
+/** Unit test cases. */
+extern const bs_test_set_t wlmbe_output_test_set;
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus
