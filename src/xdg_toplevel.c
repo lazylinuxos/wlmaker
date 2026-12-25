@@ -989,6 +989,10 @@ void _wlmaker_xdg_toplevel_handle_surface_commit(
 
     if (wxt_ptr->wlr_xdg_toplevel_ptr->current.fullscreen !=
         wlmtk_window_is_fullscreen(wxt_ptr->window_ptr)) {
+        // The output asked for was for fullscreen only.
+        if (!wxt_ptr->wlr_xdg_toplevel_ptr->current.fullscreen) {
+            wlmtk_window_set_preferred_wlr_output(wxt_ptr->window_ptr, NULL);
+        }
         wlmtk_window_commit_fullscreen(
             wxt_ptr->window_ptr,
             wxt_ptr->wlr_xdg_toplevel_ptr->current.fullscreen);
@@ -1288,7 +1292,8 @@ void *_wlmaker_xdg_toplevel_test_setup(void)
         &td_ptr->test_layout.wlr_output);
 
     td_ptr->server.toplevel_tracker_ptr = wlmaker_toplevel_tracker_create(
-        td_ptr->test_layout.wl_display_ptr);
+        td_ptr->test_layout.wl_display_ptr,
+        td_ptr->test_layout.wlr_output_layout_ptr);
     td_ptr->server.wlr_output_layout_ptr =
         td_ptr->test_layout.wlr_output_layout_ptr;
     td_ptr->server.style_ptr = &td_ptr->style;

@@ -102,6 +102,9 @@ typedef struct {
      */
     struct wl_signal          position_changed;
 
+    /** Signals that the window, with its decoration, has another size. */
+    struct wl_signal          size_changed;
+
     /**
      * Signals that the window's tiled edges changed (snapped to a zone or
      * tiled: the client may drop its shadows and rounded corners). Takes a
@@ -307,6 +310,7 @@ const wlmtk_util_client_t *wlmtk_window_get_client_ptr(
  * @param window_ptr
  * @param wlr_output_ptr      Output to consider when requesting a window as
  *                            fullscreen. Can be NULL to indicate no preference.
+ *                            Ignored once it is not in the output layout.
  */
 void wlmtk_window_set_preferred_wlr_output(
     wlmtk_window_t *window_ptr,

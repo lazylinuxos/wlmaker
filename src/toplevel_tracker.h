@@ -32,6 +32,7 @@ extern "C" {
 #endif  // __cplusplus
 
 struct wl_display;
+struct wlr_output_layout;
 
 struct wlmaker_toplevel_tracker;
 struct wlmaker_toplevel_tracker_handle;
@@ -40,12 +41,14 @@ struct wlmaker_toplevel_tracker_handle;
  * Creates a toplevel tracker.
  *
  * @param wl_display_ptr
+ * @param wlr_output_layout_ptr
  *
  * @return The toplevel tracker handle, or NULL on error. The toplevel tracker
  *     will be automatically destroyed when `wl_display_ptr` is destroyed.
  */
 struct wlmaker_toplevel_tracker *wlmaker_toplevel_tracker_create(
-    struct wl_display *wl_display_ptr);
+    struct wl_display *wl_display_ptr,
+    struct wlr_output_layout *wlr_output_layout_ptr);
 
 /**
  * Creates a toplevel handle.

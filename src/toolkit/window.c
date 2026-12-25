@@ -83,6 +83,8 @@ struct _wlmtk_window_t {
 
     /** Preferred output. See @ref wlmtk_window_set_preferred_wlr_output. */
     struct wlr_output         *preferred_wlr_output_ptr;
+    /** Listener for the `destroy` signal of the preferred output. */
+    struct wl_listener        preferred_output_destroy_listener;
 
     /** Reference to the menu's style. */
     wlmtk_menu_style_ref_t    *menu_style_ref_ptr;
@@ -208,6 +210,9 @@ static void _wlmtk_window_style_destroy(bs_ref_t *ref_ptr);
 static void _wlmtk_window_handle_pointer_enter(
     struct wl_listener *listener_ptr,
     void *data_ptr);
+static void _wlmtk_window_handle_preferred_output_destroy(
+    struct wl_listener *listener_ptr,
+    void *data_ptr);
 
 static void _wlmtk_window_request_fullscreen_size(
     wlmtk_window_t *window_ptr,
@@ -262,6 +267,7 @@ wlmtk_window_t *wlmtk_window_create(
     wlmtk_menu_style_ref_retain(menu_style_ref_ptr);
     wl_signal_init(&window_ptr->events.state_changed);
     wl_signal_init(&window_ptr->events.position_changed);
+    wl_signal_init(&window_ptr->events.size_changed);
     wl_signal_init(&window_ptr->events.tiled_changed);
     wl_signal_init(&window_ptr->events.title_changed);
     wl_signal_init(&window_ptr->events.request_close);
@@ -336,6 +342,7 @@ error:
 void wlmtk_window_destroy(wlmtk_window_t *window_ptr)
 {
     wlmtk_util_disconnect_listener(&window_ptr->pointer_enter_listener);
+    wlmtk_window_set_preferred_wlr_output(window_ptr, NULL);
     wlmtk_window_set_server_side_decorated(window_ptr, false);
     wlmtk_window_set_tabs(window_ptr, NULL);
 
@@ -537,23 +544,37 @@ void wlmtk_window_set_preferred_wlr_output(
     wlmtk_window_t *window_ptr,
     struct wlr_output *wlr_output_ptr)
 {
+    if (NULL != window_ptr->preferred_wlr_output_ptr) {
+        wlmtk_util_disconnect_listener(
+            &window_ptr->preferred_output_destroy_listener);
+    }
     window_ptr->preferred_wlr_output_ptr = wlr_output_ptr;
+    if (NULL != wlr_output_ptr) {
+        wlmtk_util_connect_listener_signal(
+            &wlr_output_ptr->events.destroy,
+            &window_ptr->preferred_output_destroy_listener,
+            _wlmtk_window_handle_preferred_output_destroy);
+    }
 }
 
 /* ------------------------------------------------------------------------- */
 struct wlr_output *wlmtk_window_get_wlr_output(wlmtk_window_t *window_ptr)
 {
-    // Preference had been indicated earlier. Use that.
-    if (NULL != window_ptr->preferred_wlr_output_ptr)  {
-        return window_ptr->preferred_wlr_output_ptr;
+    wlmtk_workspace_t *ws = wlmtk_window_get_workspace(window_ptr);
+    if (NULL == ws) return window_ptr->preferred_wlr_output_ptr;
+
+    // Preference had been indicated earlier. Use that, unless the output left.
+    struct wlr_output_layout_output *olo_ptr;
+    wl_list_for_each(
+        olo_ptr, &wlmtk_workspace_get_wlr_output_layout(ws)->outputs, link) {
+        if (olo_ptr->output == window_ptr->preferred_wlr_output_ptr) {
+            return olo_ptr->output;
+        }
     }
 
-    wlmtk_workspace_t *ws = wlmtk_window_get_workspace(window_ptr);
-    if (NULL == ws) return NULL;
     struct wlr_output *ws_output_ptr = wlmtk_workspace_get_wlr_output(ws);
     if (NULL != ws_output_ptr) return ws_output_ptr;
     struct wlr_output_layout *ol = wlmtk_workspace_get_wlr_output_layout(ws);
-    if (NULL == ol) return NULL;
 
     struct wlr_box wbox = wlmtk_window_get_bounding_box(window_ptr);
     double layout_x, layout_y;
@@ -1342,10 +1363,13 @@ void _wlmtk_window_element_layout(
         wlmtk_bordered_element(&window_ptr->bordered), &old_x, &old_y);
     wlmtk_element_set_position(
         wlmtk_bordered_element(&window_ptr->bordered), x, y);
+    bool resized = window_ptr->old_box.width != new_box.width ||
+        window_ptr->old_box.height != new_box.height;
     window_ptr->old_box = new_box;
     if (old_x != x || old_y != y) {
         wl_signal_emit(&window_ptr->events.position_changed, window_ptr);
     }
+    if (resized) wl_signal_emit(&window_ptr->events.size_changed, window_ptr);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1518,6 +1542,17 @@ void _wlmtk_window_style_destroy(bs_ref_t *ref_ptr)
     struct wlmtk_window_style_holder *sh = BS_CONTAINER_OF(
         ref_ptr, struct wlmtk_window_style_holder, wsr.reference);
     free(sh);
+}
+
+/* ------------------------------------------------------------------------- */
+/** Handles `destroy` of the preferred output: There is no preference then. */
+void _wlmtk_window_handle_preferred_output_destroy(
+    struct wl_listener *listener_ptr,
+    __UNUSED__ void *data_ptr)
+{
+    wlmtk_window_t *window_ptr = BS_CONTAINER_OF(
+        listener_ptr, wlmtk_window_t, preferred_output_destroy_listener);
+    wlmtk_window_set_preferred_wlr_output(window_ptr, NULL);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1741,9 +1776,15 @@ void test_create_destroy(bs_test_t *test_ptr)
     BS_TEST_VERIFY_EQ(test_ptr, 0, l.calls);
 
     BS_TEST_VERIFY_EQ(test_ptr, NULL, wlmtk_window_get_wlr_output(w));
-    struct wlr_output empty = {};
-    wlmtk_window_set_preferred_wlr_output(w, &empty);
-    BS_TEST_VERIFY_EQ(test_ptr, &empty, wlmtk_window_get_wlr_output(w));
+    // The preferred output counts only while it is in the layout.
+    struct wlr_output output = { .width = 1024, .height = 768, .scale = 1 };
+    wlmtk_test_wlr_output_init(&output);
+    wlmtk_window_set_preferred_wlr_output(w, &output);
+    BS_TEST_VERIFY_EQ(test_ptr, NULL, wlmtk_window_get_wlr_output(w));
+    wlr_output_layout_add(wlr_output_layout_ptr, &output, 0, 0);
+    BS_TEST_VERIFY_EQ(test_ptr, &output, wlmtk_window_get_wlr_output(w));
+    wlr_output_layout_remove(wlr_output_layout_ptr, &output);
+    BS_TEST_VERIFY_EQ(test_ptr, NULL, wlmtk_window_get_wlr_output(w));
 
     wlmtk_workspace_destroy(workspace_ptr);
     wl_display_destroy(display_ptr);
@@ -2205,6 +2246,10 @@ void test_fullscreen_preferred_output(bs_test_t *test_ptr)
 
     wlmtk_util_disconnect_listener(&request_size_listener.listener);
     wlmtk_workspace_unmap_window(ws_ptr, w);
+    // Not on a workspace: There is only the preference, until its output goes.
+    BS_TEST_VERIFY_EQ(test_ptr, &output1, wlmtk_window_get_wlr_output(w));
+    wl_signal_emit_mutable(&output1.events.destroy, &output1);
+    BS_TEST_VERIFY_EQ(test_ptr, NULL, wlmtk_window_get_wlr_output(w));
     wlmtk_window_destroy(w);
     wlmtk_element_destroy(&fe_ptr->element);
     wlmtk_workspace_destroy(ws_ptr);

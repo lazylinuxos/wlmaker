@@ -38,6 +38,7 @@ void wlmtk_test_wlr_output_init(struct wlr_output *wlr_output_ptr)
     wl_list_init(&wlr_output_ptr->WLR_PRIVATE.display_destroy.link);
     wl_list_init(&wlr_output_ptr->modes);
     wl_list_init(&wlr_output_ptr->resources);
+    wl_signal_init(&wlr_output_ptr->events.bind);
     wl_signal_init(&wlr_output_ptr->events.commit);
     wl_signal_init(&wlr_output_ptr->events.damage);
     wl_signal_init(&wlr_output_ptr->events.destroy);
