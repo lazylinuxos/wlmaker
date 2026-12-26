@@ -132,9 +132,24 @@ struct _wlmtk_window_t {
      * @ref wlmtk_window_get_size.
      */
     struct wlr_box            committed_size;
+    /** Content size requested last, see @ref wlmtk_window_request_size. */
+    struct wlr_box            requested_size;
+    /** How often a client that grew was asked to shrink, in a row. */
+    int                       shrink_requests;
+    /** When it was asked last. */
+    uint64_t                  shrink_request_nsec;
+    /**
+     * It was put at a stored place: Has to fit once it has its size, if that
+     * comes until then. See @ref _wlmtk_window_expect_size.
+     */
+    uint64_t                  fit_until_nsec;
 
     /** Edges to anchor on when resizing. */
     uint32_t                  resize_edges;
+    /** The ones of the resizing that ended: Its last size is yet to come. */
+    uint32_t                  settling_edges;
+    /** Until when @ref wlmtk_window_t::settling_edges are anchored on. */
+    uint64_t                  settling_until_nsec;
     /** Current box size when resizing. */
     struct wlr_box            old_box;
 
@@ -194,6 +209,16 @@ static void _wlmtk_window_container_element_get_dimensions(
         int *x2_ptr,
         int *y2_ptr);
 
+static bool _wlmtk_window_may_shrink(wlmtk_window_t *window_ptr);
+static void _wlmtk_window_expect_size(wlmtk_window_t *window_ptr);
+static void _wlmtk_window_keep_tiled_size(
+    wlmtk_window_t *window_ptr,
+    const struct wlr_box *old_size_ptr);
+static void _wlmtk_window_restored(wlmtk_window_t *window_ptr);
+static void _wlmtk_window_fit_resized(
+    wlmtk_window_t *window_ptr,
+    const struct wlr_box *was_ptr);
+
 static void _wlmtk_window_apply_decoration(wlmtk_window_t *window_ptr);
 static void _wlmtk_window_create_titlebar(wlmtk_window_t *window_ptr);
 static void _wlmtk_window_create_resizebar(wlmtk_window_t *window_ptr);
@@ -222,6 +247,9 @@ static void _wlmtk_window_request_maximized_size(
     bool maximized);
 
 /* == Data ================================================================= */
+
+/** How long a client is given to take the size asked for. */
+static const uint64_t _wlmtk_window_answer_nsec = 2000000000;
 
 /** Virtual method table for the window's element superclass. */
 static const wlmtk_element_vmt_t window_element_vmt = {
@@ -445,6 +473,7 @@ void wlmtk_window_request_bounding_box(
     wlmtk_workspace_set_window_position(
         window_ptr->workspace_ptr, window_ptr,
         box_ptr->x - (bbox.x - x), box_ptr->y - (bbox.y - y));
+    if (0 == window_ptr->tiled_edges) _wlmtk_window_expect_size(window_ptr);
     wlmtk_window_request_bounding_size(
         window_ptr, box_ptr->width, box_ptr->height);
 }
@@ -511,6 +540,73 @@ void wlmtk_window_set_tiled_edges(wlmtk_window_t *window_ptr, uint32_t edges)
     if (window_ptr->tiled_edges == edges) return;
     window_ptr->tiled_edges = edges;
     wl_signal_emit(&window_ptr->events.tiled_changed, &edges);
+}
+
+/* ------------------------------------------------------------------------- */
+bool wlmtk_window_is_size_given(const wlmtk_window_t *window_ptr)
+{
+    return 0 != window_ptr->tiled_edges || window_ptr->maximized ||
+        window_ptr->fullscreen || window_ptr->inorganic_sizing;
+}
+
+/* ------------------------------------------------------------------------- */
+/** Along one axis of @ref wlmtk_window_fit. */
+static void _wlmtk_window_fit_axis(
+    int *pos_ptr, int *size_ptr, int min_size,
+    int was_pos, int was_size,
+    int from_pos, int from_size,
+    int to_pos, int to_size)
+{
+    if (was_pos < from_pos || was_pos + was_size > from_pos + from_size) return;
+    *size_ptr = BS_MAX(min_size, BS_MIN(*size_ptr, to_size));
+    *pos_ptr = BS_MAX(
+        to_pos, BS_MIN(*pos_ptr, to_pos + to_size - *size_ptr));
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmtk_window_fit(
+    wlmtk_window_t *window_ptr,
+    const struct wlr_box *was_ptr,
+    const struct wlr_box *from_ptr,
+    const struct wlr_box *to_ptr)
+{
+    if (wlmtk_window_is_size_given(window_ptr) ||
+        0 != window_ptr->resize_edges ||
+        wlr_box_empty(to_ptr)) return;
+
+    struct wlr_box box = wlmtk_window_get_bounding_box(window_ptr);
+    if (!window_ptr->server_side_decorated &&
+        NULL != window_ptr->workspace_ptr) {
+        struct wlr_box extents = wlmtk_workspace_get_fullscreen_extents(
+            window_ptr->workspace_ptr, wlmtk_window_get_wlr_output(window_ptr));
+        if (box.width >= extents.width && box.height >= extents.height) return;
+    }
+
+    int min_width, min_height;
+    wlmtk_window_get_min_bounding_size(window_ptr, &min_width, &min_height);
+    struct wlr_box fit = box;
+    _wlmtk_window_fit_axis(
+        &fit.x, &fit.width, BS_MIN(min_width, box.width),
+        was_ptr->x, was_ptr->width, from_ptr->x, from_ptr->width,
+        to_ptr->x, to_ptr->width);
+    _wlmtk_window_fit_axis(
+        &fit.y, &fit.height, BS_MIN(min_height, box.height),
+        was_ptr->y, was_ptr->height, from_ptr->y, from_ptr->height,
+        to_ptr->y, to_ptr->height);
+
+    if (fit.x != box.x || fit.y != box.y) {
+        // Not on a workspace yet, while it is placed.
+        int x, y;
+        wlmtk_element_t *element_ptr = wlmtk_window_element(window_ptr);
+        wlmtk_element_get_position(element_ptr, &x, &y);
+        wlmtk_element_set_position(
+            element_ptr, x + fit.x - box.x, y + fit.y - box.y);
+        wlmtk_window_position_changed(window_ptr);
+    }
+    if ((fit.width != box.width || fit.height != box.height) &&
+        !window_ptr->shaded) {
+        wlmtk_window_request_bounding_size(window_ptr, fit.width, fit.height);
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -720,6 +816,8 @@ void wlmtk_window_request_size(
         wl_signal_emit(&window_ptr->events.request_maximized, &not_maximized);
     }
 
+    window_ptr->requested_size = *box_ptr;
+    window_ptr->settling_edges = 0;
     wl_signal_emit(&window_ptr->events.request_size, (void*)box_ptr);
 }
 
@@ -728,6 +826,7 @@ void wlmtk_window_commit_size(
     wlmtk_window_t *window_ptr,
     int width, int height)
 {
+    const struct wlr_box old_size = window_ptr->committed_size;
     window_ptr->committed_size = (struct wlr_box){
         .width = width, .height = height };
 
@@ -741,6 +840,7 @@ void wlmtk_window_commit_size(
 
     wlmtk_element_layout(wlmtk_window_element(window_ptr));
     wlmtk_element_invalidate_parent_layout(wlmtk_window_element(window_ptr));
+    _wlmtk_window_keep_tiled_size(window_ptr, &old_size);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -754,6 +854,8 @@ void wlmtk_window_set_resize_edges(
     wlmtk_window_t *window_ptr,
     uint32_t edges)
 {
+    window_ptr->settling_edges = 0 == edges ? window_ptr->resize_edges : 0;
+    window_ptr->settling_until_nsec = bs_mono_nsec() + _wlmtk_window_answer_nsec;
     window_ptr->resize_edges = edges;
     window_ptr->old_box = wlmtk_element_get_dimensions_box(
         wlmtk_bordered_element(&window_ptr->bordered));
@@ -860,6 +962,7 @@ void wlmtk_window_commit_fullscreen(
     _wlmtk_window_request_fullscreen_size(window_ptr, fullscreen);
 
     window_ptr->inorganic_sizing = false;
+    if (!fullscreen) _wlmtk_window_restored(window_ptr);
     wl_signal_emit(&window_ptr->events.state_changed, window_ptr);
 }
 
@@ -909,6 +1012,7 @@ void wlmtk_window_commit_maximized(
     _wlmtk_window_request_maximized_size(window_ptr, maximized);
 
     window_ptr->inorganic_sizing = false;
+    if (!maximized) _wlmtk_window_restored(window_ptr);
     wl_signal_emit(&window_ptr->events.state_changed, window_ptr);
 }
 
@@ -1351,10 +1455,14 @@ void _wlmtk_window_element_layout(
     int x, y;
     wlmtk_element_get_position(
         wlmtk_bordered_element(&window_ptr->bordered), &x, &y);
-    if (window_ptr->resize_edges & WLR_EDGE_LEFT) {
+    uint32_t anchored_edges = window_ptr->resize_edges;
+    if (bs_mono_nsec() < window_ptr->settling_until_nsec) {
+        anchored_edges |= window_ptr->settling_edges;
+    }
+    if (anchored_edges & WLR_EDGE_LEFT) {
         x += window_ptr->old_box.width - new_box.width;
     }
-    if (window_ptr->resize_edges & WLR_EDGE_TOP) {
+    if (anchored_edges & WLR_EDGE_TOP) {
         y += window_ptr->old_box.height - new_box.height;
     }
     // TODO: Should we rather use wlmtk_workspace_set_window_position ?
@@ -1365,11 +1473,115 @@ void _wlmtk_window_element_layout(
         wlmtk_bordered_element(&window_ptr->bordered), x, y);
     bool resized = window_ptr->old_box.width != new_box.width ||
         window_ptr->old_box.height != new_box.height;
+    struct wlr_box was = window_ptr->old_box;
+    was.x += old_x;
+    was.y += old_y;
     window_ptr->old_box = new_box;
     if (old_x != x || old_y != y) {
         wl_signal_emit(&window_ptr->events.position_changed, window_ptr);
     }
-    if (resized) wl_signal_emit(&window_ptr->events.size_changed, window_ptr);
+    if (resized) {
+        wl_signal_emit(&window_ptr->events.size_changed, window_ptr);
+        _wlmtk_window_fit_resized(window_ptr, &was);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * Whether to ask a client that grew on its own to shrink. One that answers
+ * each time by growing again has its way: Asking would never end.
+ *
+ * @param window_ptr
+ */
+bool _wlmtk_window_may_shrink(wlmtk_window_t *window_ptr)
+{
+    static const int max_requests = 4;
+    static const uint64_t in_a_row_nsec = 1000000000;
+    const uint64_t now = bs_mono_nsec();
+    if (now - window_ptr->shrink_request_nsec > in_a_row_nsec) {
+        window_ptr->shrink_requests = 0;
+    }
+    window_ptr->shrink_request_nsec = now;
+    if (max_requests <= window_ptr->shrink_requests) return false;
+    window_ptr->shrink_requests++;
+    return true;
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * Asks the client of a tiled window again for the size it was given, if it
+ * has grown beyond on its own.
+ *
+ * @param window_ptr
+ * @param old_size_ptr        Committed size before the current one.
+ */
+void _wlmtk_window_keep_tiled_size(
+    wlmtk_window_t *window_ptr,
+    const struct wlr_box *old_size_ptr)
+{
+    const struct wlr_box *size_ptr = &window_ptr->committed_size;
+    const struct wlr_box requested = window_ptr->requested_size;
+    if (0 == window_ptr->tiled_edges || window_ptr->maximized ||
+        window_ptr->fullscreen || window_ptr->inorganic_sizing ||
+        0 != window_ptr->resize_edges || wlr_box_empty(&requested)) return;
+
+    if (size_ptr->width <= requested.width &&
+        size_ptr->height <= requested.height) return;
+    // Still the size from before the request: The client is not there yet.
+    if (size_ptr->width <= old_size_ptr->width &&
+        size_ptr->height <= old_size_ptr->height) return;
+    if (!_wlmtk_window_may_shrink(window_ptr)) return;
+    wl_signal_emit(&window_ptr->events.request_size, (void*)&requested);
+}
+
+/* ------------------------------------------------------------------------- */
+/** The client is about to have another size: Has it fit then. */
+void _wlmtk_window_expect_size(wlmtk_window_t *window_ptr)
+{
+    window_ptr->fit_until_nsec = bs_mono_nsec() + _wlmtk_window_answer_nsec;
+}
+
+/* ------------------------------------------------------------------------- */
+/** Restored to where it was, which the area may no longer hold: Has it fit. */
+void _wlmtk_window_restored(wlmtk_window_t *window_ptr)
+{
+    _wlmtk_window_expect_size(window_ptr);
+    // An XDG toplevel has the size already; X11 windows get it later.
+    if (window_ptr->committed_size.width !=
+        window_ptr->organic_bounding_box.width ||
+        window_ptr->committed_size.height !=
+        window_ptr->organic_bounding_box.height) return;
+    struct wlr_box box = wlmtk_window_get_bounding_box(window_ptr);
+    _wlmtk_window_fit_resized(window_ptr, &box);
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * Keeps a free window that changed its size within the usable area.
+ *
+ * @param window_ptr
+ * @param was_ptr             Where it was before.
+ */
+void _wlmtk_window_fit_resized(
+    wlmtk_window_t *window_ptr,
+    const struct wlr_box *was_ptr)
+{
+    if (NULL == window_ptr->workspace_ptr ||
+        wlmtk_window_is_size_given(window_ptr)) return;
+    struct wlr_output *wlr_output_ptr = wlmtk_window_get_wlr_output(window_ptr);
+    struct wlr_box area = wlmtk_workspace_get_maximize_extents(
+        window_ptr->workspace_ptr, wlr_output_ptr);
+    struct wlr_box box = wlmtk_window_get_bounding_box(window_ptr);
+    if (bs_mono_nsec() >= window_ptr->fit_until_nsec) {
+        bool too_large = box.width > area.width || box.height > area.height;
+        if (too_large && !_wlmtk_window_may_shrink(window_ptr)) return;
+        wlmtk_window_fit(window_ptr, was_ptr, &area, &area);
+        return;
+    }
+    window_ptr->fit_until_nsec = 0;
+    struct wlr_box extents = wlmtk_workspace_get_fullscreen_extents(
+        window_ptr->workspace_ptr, wlr_output_ptr);
+    wlmtk_window_fit(window_ptr, &box, &extents, &area);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1561,6 +1773,7 @@ void _wlmtk_window_request_maximized_size(
     wlmtk_window_t *window_ptr,
     bool maximized)
 {
+    window_ptr->settling_edges = 0;
     struct wlr_box desired_size = window_ptr->organic_bounding_box;
     desired_size.x = 0;
     desired_size.y = 0;
@@ -1599,6 +1812,7 @@ void _wlmtk_window_request_maximized_size(
 void _wlmtk_window_request_fullscreen_size(wlmtk_window_t *window_ptr,
                                            bool fullscreen)
 {
+    window_ptr->settling_edges = 0;
     struct wlr_box desired_size = window_ptr->organic_bounding_box;
     desired_size.x = 0;
     desired_size.y = 0;
@@ -1874,6 +2088,21 @@ void test_decoration(bs_test_t *test_ptr)
         WLR_EDGE_TOP | WLR_EDGE_LEFT,
         wlmtk_window_get_resize_edges(w));
 
+    // The last size comes after the button was released: Still anchored. The
+    // next one asked for is not.
+    wlmtk_window_set_resize_edges(w, 0);
+    wlmtk_fake_element_set_dimensions(fe, 30, 9);
+    wlmtk_element_layout(wlmtk_window_element(w));
+    WLMTK_TEST_VERIFY_WLRBOX_EQ(
+        test_ptr, 22, 11, 34, 30,
+        wlmtk_window_get_bounding_box(w));
+    wlmtk_window_request_size(w, &(struct wlr_box){ .width = 40, .height = 9 });
+    wlmtk_fake_element_set_dimensions(fe, 40, 9);
+    wlmtk_element_layout(wlmtk_window_element(w));
+    WLMTK_TEST_VERIFY_WLRBOX_EQ(
+        test_ptr, 22, 11, 44, 30,
+        wlmtk_window_get_bounding_box(w));
+
     wlmtk_window_destroy(w);
     wlmtk_element_destroy(&fe->element);
 }
@@ -2006,6 +2235,34 @@ void test_resize(bs_test_t *test_ptr)
     wlmtk_window_request_size(w, &size);
     BS_TEST_VERIFY_EQ(test_ptr, 1, l.calls);
     WLMTK_TEST_VERIFY_WLRBOX_EQ(test_ptr, 0, 0, 100, 50, l.box);
+
+    // The size asked for in a resizing at the left arrives later: The right
+    // edge stays. Not for a size asked for after it.
+    wlmtk_fake_element_set_dimensions(fe_ptr, 100, 50);
+    wlmtk_window_commit_size(w, 100, 50);
+    wlmtk_workspace_set_window_position(ws_ptr, w, 300, 40);
+    wlmtk_window_set_resize_edges(w, WLR_EDGE_LEFT);
+    wlmtk_window_set_resize_edges(w, WLR_EDGE_NONE);
+    wlmtk_fake_element_set_dimensions(fe_ptr, 120, 50);
+    wlmtk_window_commit_size(w, 120, 50);
+    WLMTK_TEST_VERIFY_WLRBOX_EQ(
+        test_ptr, 280, 40, 120, 50, wlmtk_window_get_bounding_box(w));
+    wlmtk_window_set_resize_edges(w, WLR_EDGE_LEFT);
+    wlmtk_window_set_resize_edges(w, WLR_EDGE_NONE);
+    _wlmtk_window_request_maximized_size(w, true);
+    wlmtk_fake_element_set_dimensions(fe_ptr, 200, 50);
+    wlmtk_window_commit_size(w, 200, 50);
+    WLMTK_TEST_VERIFY_WLRBOX_EQ(
+        test_ptr, 280, 40, 200, 50, wlmtk_window_get_bounding_box(w));
+    wlmtk_window_set_resize_edges(w, WLR_EDGE_LEFT);
+    wlmtk_window_set_resize_edges(w, WLR_EDGE_NONE);
+    _wlmtk_window_request_fullscreen_size(w, true);
+    wlmtk_fake_element_set_dimensions(fe_ptr, 250, 50);
+    wlmtk_window_commit_size(w, 250, 50);
+    WLMTK_TEST_VERIFY_WLRBOX_EQ(
+        test_ptr, 280, 40, 250, 50, wlmtk_window_get_bounding_box(w));
+    wlmtk_util_clear_test_wlr_box_listener(&l);
+    l.calls = 1;
 
     // Request a size change on a fullscreen window: Not accepted.
     wlmtk_window_commit_fullscreen(w, true);

@@ -1087,8 +1087,10 @@ void _xwl_surface_handle_request_configure(
     // lost the focus, asks for the windowed size (also just before it asks
     // to be minimized). Granted, the restored game no longer covered its
     // output, and Wine dropped fullscreen: Windowed, or only after toggling.
+    // Likewise a tiled or maximized window: Granted, it would reach over its
+    // neighbours and the docks.
     if (NULL != xwl_surface_ptr->window_ptr &&
-        wlmtk_window_is_fullscreen(xwl_surface_ptr->window_ptr) &&
+        wlmtk_window_is_size_given(xwl_surface_ptr->window_ptr) &&
         0 < xwl_surface_ptr->configured_width &&
         0 < xwl_surface_ptr->configured_height) {
         _xwl_surface_configure_position(xwl_surface_ptr, x, y);

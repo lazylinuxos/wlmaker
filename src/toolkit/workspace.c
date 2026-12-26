@@ -148,6 +148,13 @@ struct wlmtk_workspace_output_extents {
      * maximized windows.
      */
     struct wlr_box            usable_area;
+    /**
+     * The usable area that the windows were fit into last. It outlasts a
+     * change of the output layout, where the usable area is the whole output
+     * until the panels are arranged again: It follows the output, and grows
+     * with it, but does not shrink, as the windows did not yet either.
+     */
+    struct wlr_box            fitted_area;
 };
 
 static void _wlmtk_workspace_window_element_destroy(wlmtk_element_t *element_ptr);
@@ -471,8 +478,11 @@ void wlmtk_workspace_refresh_output_layout(wlmtk_workspace_t *workspace_ptr)
     workspace_ptr->x2 = extents.x + extents.width;
     workspace_ptr->y2 = extents.y + extents.height;
 
-    // Reset the extents entry for each output.
-    bs_avltree_flush(workspace_ptr->output_tree_ptr);
+    // New extents for each output, but the area the windows were fit into.
+    bs_avltree_t *output_tree_ptr = bs_avltree_create(
+        _wlmtk_workspace_output_extents_cmp,
+        _wlmtk_workspace_output_extents_destroy);
+    if (NULL == output_tree_ptr) return;
     struct wlr_output_layout_output *wlr_output_layout_output_ptr;
     wl_list_for_each(
         wlr_output_layout_output_ptr,
@@ -484,13 +494,34 @@ void wlmtk_workspace_refresh_output_layout(wlmtk_workspace_t *workspace_ptr)
                 workspace_ptr->wlr_output_layout_ptr,
                 wlr_output_layout_output_ptr->output);
         if (NULL != extents_ptr) {
+            bs_avltree_node_t *old_node_ptr = bs_avltree_lookup(
+                workspace_ptr->output_tree_ptr, extents_ptr->wlr_output_ptr);
+            if (NULL != old_node_ptr) {
+                const struct wlmtk_workspace_output_extents *old_ptr =
+                    BS_CONTAINER_OF(
+                        old_node_ptr,
+                        struct wlmtk_workspace_output_extents,
+                        avlnode);
+                const struct wlr_box *new_box_ptr = &extents_ptr->extents;
+                const struct wlr_box *old_box_ptr = &old_ptr->extents;
+                struct wlr_box area = old_ptr->fitted_area;
+                area.x += new_box_ptr->x - old_box_ptr->x;
+                area.y += new_box_ptr->y - old_box_ptr->y;
+                area.width += BS_MAX(
+                    0, new_box_ptr->width - old_box_ptr->width);
+                area.height += BS_MAX(
+                    0, new_box_ptr->height - old_box_ptr->height);
+                extents_ptr->fitted_area = area;
+            }
             bs_avltree_insert(
-                workspace_ptr->output_tree_ptr,
+                output_tree_ptr,
                 extents_ptr->wlr_output_ptr,
                 &extents_ptr->avlnode,
                 true);
         }
     }
+    bs_avltree_destroy(workspace_ptr->output_tree_ptr);
+    workspace_ptr->output_tree_ptr = output_tree_ptr;
 
     bs_dllist_for_each(
         &workspace_ptr->windows,
@@ -514,14 +545,27 @@ void wlmtk_workspace_set_maximize_extents(
         return;
     }
 
-    if (wlr_box_equal(&e->usable_area, extents_ptr)) return;
+    if (wlr_box_equal(&e->usable_area, extents_ptr) &&
+        wlr_box_equal(&e->fitted_area, extents_ptr)) return;
 
+    const struct wlr_box old_area = e->fitted_area;
     e->usable_area = *extents_ptr;
+    e->fitted_area = *extents_ptr;
 
     bs_dllist_for_each(
         &workspace_ptr->windows,
         _wlmtk_window_reposition_window,
         workspace_ptr);
+
+    // A panel came or grew: The free windows make room, as maximized ones.
+    for (bs_dllist_node_t *dlnode_ptr = workspace_ptr->windows.head_ptr;
+         NULL != dlnode_ptr;
+         dlnode_ptr = dlnode_ptr->next_ptr) {
+        wlmtk_window_t *window_ptr = wlmtk_window_from_dlnode(dlnode_ptr);
+        if (wlmtk_window_get_wlr_output(window_ptr) != wlr_output_ptr) continue;
+        struct wlr_box box = wlmtk_window_get_bounding_box(window_ptr);
+        wlmtk_window_fit(window_ptr, &box, &old_area, extents_ptr);
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1470,7 +1514,10 @@ void _wlmtk_window_reposition_window(
 
     wlmtk_workspace_set_window_position(
         workspace_ptr, window_ptr, output_box.x, output_box.y);
-    wlmtk_window_request_size(window_ptr, &wbox);
+    wbox = wlmtk_window_get_bounding_box(window_ptr);
+    struct wlr_box usable = _wlmtk_workspace_usable_area(
+        workspace_ptr, closest_wlr_output_ptr);
+    wlmtk_window_fit(window_ptr, &wbox, &wbox, &usable);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1693,6 +1740,9 @@ void _wlmtk_workspace_place_window(wlmtk_workspace_t *workspace_ptr,
     wlmtk_element_set_position(
         wlmtk_window_element(window_ptr), wbox.x - dx, wbox.y - dy);
     wlmtk_window_position_changed(window_ptr);
+    if (NULL == hint_ptr || !hint_ptr->has_position || !hint_ptr->exact) {
+        wlmtk_window_fit(window_ptr, &wbox, &wbox, &usable);
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1893,6 +1943,7 @@ struct wlmtk_workspace_output_extents *wlmtk_workspace_output_extents_create(
         wlr_output_ptr,
         &e->extents);
     e->usable_area = e->extents;
+    e->fitted_area = e->extents;
     return e;
 }
 
@@ -1936,6 +1987,9 @@ static void test_placement_center(bs_test_t *test_ptr);
 static void test_placement_pointer_output(bs_test_t *test_ptr);
 static void test_multi_output_extents(bs_test_t *test_ptr);
 static void test_multi_output_reposition(bs_test_t *test_ptr);
+static void test_fit(bs_test_t *test_ptr);
+static void test_fit_output_changes(bs_test_t *test_ptr);
+static void test_fit_tiled(bs_test_t *test_ptr);
 static void test_output_windows(bs_test_t *test_ptr);
 static void test_send(bs_test_t *test_ptr);
 static void test_window_position(bs_test_t *test_ptr);
@@ -1964,6 +2018,9 @@ static const bs_test_case_t _wlmtk_workspace_test_cases[] = {
     { 1, "activate_cycling", test_activate_cycling },
     { 1, "minimize", test_minimize },
     { 1, "placement_center", test_placement_center },
+    { 1, "fit", test_fit },
+    { 1, "fit_output_changes", test_fit_output_changes },
+    { 1, "fit_tiled", test_fit_tiled },
     { 1, "placement_pointer_output", test_placement_pointer_output },
     { 1, "multi_output_extents", test_multi_output_extents },
     { 1, "multi_output_reposition", test_multi_output_reposition },
@@ -3294,6 +3351,218 @@ void test_minimize(bs_test_t *test_ptr)
     wl_display_destroy(display_ptr);
 }
 
+
+/* ------------------------------------------------------------------------- */
+/** A decorated window: 200x100 content, on a 1000x600 output without panels. */
+typedef struct {
+    struct wl_display         *display_ptr;
+    struct wlr_output_layout  *wlr_output_layout_ptr;
+    struct wlr_output         output;
+    wlmtk_workspace_t         *workspace_ptr;
+    wlmtk_fake_element_t      *fe_ptr;
+    wlmtk_window_t            *window_ptr;
+    wlmtk_util_test_wlr_box_listener_t request;
+} test_fit_t;
+
+/** Has the client take the size. */
+static void test_fit_commit(test_fit_t *t_ptr, int width, int height)
+{
+    wlmtk_fake_element_set_dimensions(t_ptr->fe_ptr, width, height);
+    wlmtk_window_commit_size(t_ptr->window_ptr, width, height);
+}
+
+/** Has a panel at the bottom leave `height` for the windows. */
+static void test_fit_set_area(test_fit_t *t_ptr, int height)
+{
+    struct wlr_box area = { .width = 1000, .height = height };
+    wlmtk_workspace_set_maximize_extents(
+        t_ptr->workspace_ptr, &t_ptr->output, &area);
+}
+
+/** Sets up the fixture. */
+static bool test_fit_setup(test_fit_t *t_ptr)
+{
+    t_ptr->display_ptr = wl_display_create();
+    if (NULL == t_ptr->display_ptr) return false;
+    t_ptr->wlr_output_layout_ptr = wlr_output_layout_create(
+        t_ptr->display_ptr);
+    t_ptr->output = (struct wlr_output){
+        .width = 1000, .height = 600, .scale = 1 };
+    wlmtk_test_wlr_output_init(&t_ptr->output);
+    wlr_output_layout_add(
+        t_ptr->wlr_output_layout_ptr, &t_ptr->output, 0, 0);
+    t_ptr->workspace_ptr = wlmtk_workspace_create(
+        t_ptr->wlr_output_layout_ptr, "t", &_wlmtk_workspace_test_tile_style);
+    t_ptr->fe_ptr = wlmtk_fake_element_create();
+    if (NULL == t_ptr->workspace_ptr || NULL == t_ptr->fe_ptr) return false;
+    wlmtk_workspace_refresh_output_layout(t_ptr->workspace_ptr);
+    wlmtk_fake_element_set_dimensions(t_ptr->fe_ptr, 200, 100);
+    t_ptr->window_ptr = wlmtk_test_window_create(&t_ptr->fe_ptr->element);
+    if (NULL == t_ptr->window_ptr) return false;
+    test_fit_commit(t_ptr, 200, 100);
+    wlmtk_util_connect_test_wlr_box_listener(
+        &wlmtk_window_events(t_ptr->window_ptr)->request_size,
+        &t_ptr->request);
+    wlmtk_workspace_map_window(t_ptr->workspace_ptr, t_ptr->window_ptr);
+    return true;
+}
+
+/** Tears the fixture down. */
+static void test_fit_teardown(test_fit_t *t_ptr)
+{
+    wlmtk_util_disconnect_listener(&t_ptr->request.listener);
+    wlmtk_workspace_unmap_window(t_ptr->workspace_ptr, t_ptr->window_ptr);
+    wlmtk_window_destroy(t_ptr->window_ptr);
+    wlmtk_element_destroy(&t_ptr->fe_ptr->element);
+    wlmtk_workspace_destroy(t_ptr->workspace_ptr);
+    wlr_output_layout_destroy(t_ptr->wlr_output_layout_ptr);
+    wl_display_destroy(t_ptr->display_ptr);
+}
+
+/** A free window makes room for a panel, and grows only within the area. */
+void test_fit(bs_test_t *test_ptr)
+{
+    test_fit_t t = {};
+    BS_TEST_VERIFY_TRUE_OR_RETURN(test_ptr, test_fit_setup(&t));
+    wlmtk_workspace_t *ws_ptr = t.workspace_ptr;
+    wlmtk_window_t *w = t.window_ptr;
+
+    // At the bottom of the output: Moves above the panel, keeps its size.
+    wlmtk_workspace_set_window_position(ws_ptr, w, 10, 500);
+    test_fit_set_area(&t, 500);
+    WLMTK_TEST_VERIFY_WLRBOX_EQ(
+        test_ptr, 10, 400, 200, 100, wlmtk_window_get_bounding_box(w));
+    BS_TEST_VERIFY_EQ(test_ptr, 0, t.request.calls);
+
+    // Dragged below the panel, it stays there. Also when the panel grows.
+    wlmtk_workspace_set_window_position(ws_ptr, w, 10, 450);
+    test_fit_set_area(&t, 480);
+    WLMTK_TEST_VERIFY_WLRBOX_EQ(
+        test_ptr, 10, 450, 200, 100, wlmtk_window_get_bounding_box(w));
+    // Nor does a change of the output layout move it, where the panels are
+    // arranged again.
+    wlmtk_workspace_refresh_output_layout(ws_ptr);
+    test_fit_set_area(&t, 480);
+    WLMTK_TEST_VERIFY_WLRBOX_EQ(
+        test_ptr, 10, 450, 200, 100, wlmtk_window_get_bounding_box(w));
+
+    // Grows by itself: Moves up while that is enough...
+    wlmtk_workspace_set_window_position(ws_ptr, w, 10, 300);
+    test_fit_commit(&t, 200, 400);
+    WLMTK_TEST_VERIFY_WLRBOX_EQ(
+        test_ptr, 10, 80, 200, 400, wlmtk_window_get_bounding_box(w));
+    BS_TEST_VERIFY_EQ(test_ptr, 0, t.request.calls);
+    // ...and is asked for the size of the area beyond that.
+    test_fit_commit(&t, 200, 700);
+    BS_TEST_VERIFY_EQ(test_ptr, 1, t.request.calls);
+    WLMTK_TEST_VERIFY_WLRBOX_EQ(test_ptr, 0, 0, 200, 480, t.request.box);
+    test_fit_commit(&t, 200, 480);
+    WLMTK_TEST_VERIFY_WLRBOX_EQ(
+        test_ptr, 10, 0, 200, 480, wlmtk_window_get_bounding_box(w));
+
+    // A client that insists on being larger has its way in the end.
+    for (int i = 0; i < 10; ++i) {
+        test_fit_commit(&t, 200, 700);
+        test_fit_commit(&t, 200, 480);
+    }
+    BS_TEST_VERIFY_EQ(test_ptr, 4, t.request.calls);
+
+    // Not below what the client can do.
+    wlmtk_util_clear_test_wlr_box_listener(&t.request);
+    wlmtk_window_set_min_size(w, 50, 450);
+    test_fit_set_area(&t, 400);
+    WLMTK_TEST_VERIFY_WLRBOX_EQ(test_ptr, 0, 0, 200, 450, t.request.box);
+    test_fit_commit(&t, 200, 450);
+    wlmtk_window_set_min_size(w, 0, 0);
+
+    // The size of the output, without decorations: A game. Left alone.
+    test_fit_set_area(&t, 600);
+    wlmtk_workspace_set_window_position(ws_ptr, w, 0, 0);
+    wlmtk_util_clear_test_wlr_box_listener(&t.request);
+    test_fit_commit(&t, 1000, 600);
+    test_fit_set_area(&t, 500);
+    BS_TEST_VERIFY_EQ(test_ptr, 0, t.request.calls);
+    WLMTK_TEST_VERIFY_WLRBOX_EQ(
+        test_ptr, 0, 0, 1000, 600, wlmtk_window_get_bounding_box(w));
+
+    test_fit_teardown(&t);
+}
+
+/** The area that windows are fit from follows the output. */
+void test_fit_output_changes(bs_test_t *test_ptr)
+{
+    test_fit_t t = {};
+    BS_TEST_VERIFY_TRUE_OR_RETURN(test_ptr, test_fit_setup(&t));
+    wlmtk_workspace_t *ws_ptr = t.workspace_ptr;
+    wlmtk_window_t *w = t.window_ptr;
+
+    // Grows without panels. A window in the new part makes room for a panel.
+    t.output.height = 1200;
+    wlmtk_workspace_refresh_output_layout(ws_ptr);
+    test_fit_set_area(&t, 1200);
+    wlmtk_workspace_set_window_position(ws_ptr, w, 10, 1090);
+    test_fit_set_area(&t, 1100);
+    WLMTK_TEST_VERIFY_WLRBOX_EQ(
+        test_ptr, 10, 1000, 200, 100, wlmtk_window_get_bounding_box(w));
+
+    // Shrinks: The window keeps clear of the panel.
+    t.output.height = 1150;
+    wlmtk_workspace_refresh_output_layout(ws_ptr);
+    test_fit_set_area(&t, 1050);
+    WLMTK_TEST_VERIFY_WLRBOX_EQ(
+        test_ptr, 10, 950, 200, 100, wlmtk_window_get_bounding_box(w));
+
+    // Shrinks, without panels.
+    t.output.height = 1000;
+    wlmtk_workspace_refresh_output_layout(ws_ptr);
+    test_fit_set_area(&t, 1000);
+    WLMTK_TEST_VERIFY_WLRBOX_EQ(
+        test_ptr, 10, 900, 200, 100, wlmtk_window_get_bounding_box(w));
+
+    // Moves within the layout: The area does, too.
+    wlr_output_layout_add(t.wlr_output_layout_ptr, &t.output, 2000, 0);
+    wlmtk_workspace_refresh_output_layout(ws_ptr);
+    wlmtk_workspace_set_window_position(ws_ptr, w, 2010, 400);
+    struct wlr_box area = { .x = 2050, .width = 950, .height = 1000 };
+    wlmtk_workspace_set_maximize_extents(ws_ptr, &t.output, &area);
+    WLMTK_TEST_VERIFY_WLRBOX_EQ(
+        test_ptr, 2050, 400, 200, 100, wlmtk_window_get_bounding_box(w));
+
+    test_fit_teardown(&t);
+}
+
+/** A tiled window that grows is asked again for the size it was given. */
+void test_fit_tiled(bs_test_t *test_ptr)
+{
+    test_fit_t t = {};
+    BS_TEST_VERIFY_TRUE_OR_RETURN(test_ptr, test_fit_setup(&t));
+    wlmtk_window_set_tiled_edges(t.window_ptr, WLR_EDGE_TOP);
+    wlmtk_window_request_bounding_box(
+        t.window_ptr, &(struct wlr_box){ .width = 500, .height = 400 });
+    BS_TEST_VERIFY_EQ(test_ptr, 1, t.request.calls);
+    // It draws once more in its old size, then takes the given one.
+    test_fit_commit(&t, 200, 100);
+    test_fit_commit(&t, 500, 400);
+    BS_TEST_VERIFY_EQ(test_ptr, 1, t.request.calls);
+
+    test_fit_commit(&t, 500, 550);
+    BS_TEST_VERIFY_EQ(test_ptr, 2, t.request.calls);
+    WLMTK_TEST_VERIFY_WLRBOX_EQ(test_ptr, 0, 0, 500, 400, t.request.box);
+    // It gives in and grows again, without end: Has its way in the end.
+    for (int i = 0; i < 10; ++i) {
+        test_fit_commit(&t, 500, 400);
+        test_fit_commit(&t, 510, 400);
+    }
+    BS_TEST_VERIFY_EQ(test_ptr, 5, t.request.calls);
+
+    // Tiled, the usable area is the organizer's matter.
+    test_fit_commit(&t, 500, 400);
+    wlmtk_util_clear_test_wlr_box_listener(&t.request);
+    test_fit_set_area(&t, 300);
+    BS_TEST_VERIFY_EQ(test_ptr, 0, t.request.calls);
+
+    test_fit_teardown(&t);
+}
 
 /* ------------------------------------------------------------------------- */
 /**

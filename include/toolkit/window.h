@@ -271,6 +271,34 @@ void wlmtk_window_position_changed(wlmtk_window_t *window_ptr);
 void wlmtk_window_set_tiled_edges(wlmtk_window_t *window_ptr, uint32_t edges);
 
 /**
+ * Whether the window's size is given: Tiled, maximized or fullscreen. The
+ * client's own wishes for a size do not count then.
+ *
+ * @param window_ptr
+ */
+bool wlmtk_window_is_size_given(const wlmtk_window_t *window_ptr);
+
+/**
+ * Has a free window fit into `to_ptr`: Moves it, and asks for a smaller size
+ * where it is too large, down to the client's minimum.
+ *
+ * Only along the axes where it was within `from_ptr`: What the user has put
+ * across the edge of the area stays there. Leaves alone a window whose size is
+ * given (@ref wlmtk_window_is_size_given), that is being resized, or that has
+ * no decorations and covers the output (a game in borderless fullscreen).
+ *
+ * @param window_ptr
+ * @param was_ptr             Where the window was, in layout coordinates.
+ * @param from_ptr
+ * @param to_ptr
+ */
+void wlmtk_window_fit(
+    wlmtk_window_t *window_ptr,
+    const struct wlr_box *was_ptr,
+    const struct wlr_box *from_ptr,
+    const struct wlr_box *to_ptr);
+
+/**
  * Sets properties for the window.
  *
  * @param window_ptr
