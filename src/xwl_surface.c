@@ -747,31 +747,6 @@ static void _xwl_read_class(
 }
 
 /* ------------------------------------------------------------------------- */
-/** Reads _NET_WM_PID. @return The process, or 0 if unknown. */
-static pid_t _xwl_read_pid(xcb_connection_t *c_ptr, xcb_window_t window)
-{
-    static xcb_atom_t net_wm_pid = XCB_ATOM_NONE;
-    if (XCB_ATOM_NONE == net_wm_pid) {
-        xcb_intern_atom_reply_t *a_ptr = xcb_intern_atom_reply(
-            c_ptr, xcb_intern_atom(c_ptr, 0, 11, "_NET_WM_PID"), NULL);
-        if (NULL == a_ptr) return 0;
-        net_wm_pid = a_ptr->atom;
-        free(a_ptr);
-    }
-    xcb_get_property_reply_t *r_ptr = xcb_get_property_reply(
-        c_ptr,
-        xcb_get_property(c_ptr, 0, window, net_wm_pid, XCB_ATOM_CARDINAL, 0, 1),
-        NULL);
-    if (NULL == r_ptr) return 0;
-    pid_t pid = 0;
-    if (32 == r_ptr->format && 4 <= xcb_get_property_value_length(r_ptr)) {
-        pid = (pid_t)*(const uint32_t *)xcb_get_property_value(r_ptr);
-    }
-    free(r_ptr);
-    return pid;
-}
-
-/* ------------------------------------------------------------------------- */
 /** @return The entry for the icon window `window_id`, or NULL. */
 static xwl_dockapp_t *_xwl_dockapp_of_icon(xcb_window_t window_id)
 {
@@ -983,7 +958,8 @@ bool _xwl_surface_dockapp_leader(wlmaker_xwl_surface_t *xs_ptr)
         *d_ptr = (xwl_dockapp_t){
             .icon_window = tile_window,
             .leader_window = xws_ptr->window_id,
-            .pid = _xwl_read_pid(c_ptr, xws_ptr->window_id),
+            // From the X server: Many dock-apps don't set _NET_WM_PID.
+            .pid = xws_ptr->pid,
         };
         snprintf(d_ptr->name, sizeof(d_ptr->name), "%s", instance);
     }
