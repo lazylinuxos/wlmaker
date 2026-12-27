@@ -380,6 +380,7 @@ static void _xwl_surface_apply_decorations(
 static bool _xwl_surface_covers_an_output(wlmaker_xwl_surface_t *xs_ptr,
                                           struct wlr_box *output_box_ptr);
 static void _xwl_surface_place_child(wlmaker_xwl_surface_t *xwl_surface_ptr);
+static void _xwl_surface_update_parent(wlmaker_xwl_surface_t *xs_ptr);
 static void _xwl_surface_leave_parent(wlmaker_xwl_surface_t *xs_ptr);
 static wlmtk_element_t *_xwl_surface_toplevel_element(
     wlmaker_xwl_surface_t *xs_ptr);
@@ -1192,9 +1193,7 @@ void _xwl_surface_handle_associate(
         return;
     }
 
-    // Currently we treat parent-less windows AND modal windows as toplevel.
-    // Modal windows should actually be child wlmtk_window_t, but that isn't
-    // supported yet.
+    // Parent-less windows AND modal windows have a window of their own.
     if (NULL == xwl_surface_ptr->wlr_xwayland_surface_ptr->parent ||
         xwl_surface_ptr->wlr_xwayland_surface_ptr->modal) {
 
@@ -1604,6 +1603,13 @@ void _xwl_surface_handle_set_parent(
             xwl_surface_ptr->wlr_xwayland_surface_ptr->parent->data;
     }
 
+    // A window (modal, or the transient came after it was mapped) stays one:
+    // Its element is in the window.
+    if (NULL != xwl_surface_ptr->window_ptr) {
+        _xwl_surface_update_parent(xwl_surface_ptr);
+        return;
+    }
+
     if (xwl_surface_ptr->parent_surface_ptr == parent_xwl_surface_ptr) return;
     // A dock-app's menu stays an overlay (@ref _xwl_surface_overlay_associate).
     if (xwl_surface_ptr->overlay) return;
@@ -1616,13 +1622,8 @@ void _xwl_surface_handle_set_parent(
 
     if (NULL == parent_xwl_surface_ptr) return;
 
-    // TODO(kaeser@gubbe.ch): We're currently treating modal windows as
-    // toplevel windows. They're not popups, for sure. To support this,
-    // we'll need wlmtk_window_t to support child wlmtk_window_t.
+    // A modal one gets its own window (@ref _xwl_surface_handle_associate).
     if (xwl_surface_ptr->wlr_xwayland_surface_ptr->modal) return;
-    // Already a window (the transient came after it was mapped): Its
-    // element is in the window, it stays one.
-    if (NULL != xwl_surface_ptr->window_ptr) return;
 
     wlmtk_base_push_element(
         &parent_xwl_surface_ptr->base,
@@ -1631,6 +1632,26 @@ void _xwl_surface_handle_set_parent(
     // Its geometry may have come before the parent (X sets the transient
     // after creating the window): The position is relative to the parent now.
     _xwl_surface_place_child(xwl_surface_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * Tells the window its parent, and whether it is modal. The parent of a
+ * window-less one (a transient drawn in the window it belongs to) is that
+ * window.
+ */
+void _xwl_surface_update_parent(wlmaker_xwl_surface_t *xs_ptr)
+{
+    struct wlr_xwayland_surface *s = xs_ptr->wlr_xwayland_surface_ptr;
+    wlmaker_xwl_surface_t *parent_ptr =
+        NULL != s->parent ? s->parent->data : NULL;
+    while (NULL != parent_ptr && NULL == parent_ptr->window_ptr) {
+        parent_ptr = parent_ptr->parent_surface_ptr;
+    }
+    wlmtk_window_set_parent(
+        xs_ptr->window_ptr,
+        NULL != parent_ptr ? parent_ptr->window_ptr : NULL);
+    wlmtk_window_set_modal(xs_ptr->window_ptr, s->modal);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1806,12 +1827,14 @@ void _xwl_surface_map_window(wlmaker_xwl_surface_t *xwl_surface_ptr)
         hint.x = xws_ptr->x;
         hint.y = xws_ptr->y;
     }
-    if (NULL != xws_ptr->parent && NULL != xws_ptr->parent->data) {
-        wlmaker_xwl_surface_t *parent_ptr = xws_ptr->parent->data;
-        if (NULL != parent_ptr->window_ptr &&
-            NULL != wlmtk_window_get_workspace(parent_ptr->window_ptr)) {
-            hint.parent_ptr = parent_ptr->window_ptr;
-        }
+    // Modal or not is only known by now, there is no event for it.
+    _xwl_surface_update_parent(xwl_surface_ptr);
+    wlmtk_window_t *parent_ptr = wlmtk_window_get_parent(
+        xwl_surface_ptr->window_ptr);
+    if (NULL != parent_ptr && NULL != wlmtk_window_get_workspace(parent_ptr)) {
+        hint.parent_ptr = parent_ptr;
+        workspace_ptr = wlmtk_workspace_for_transient(
+            workspace_ptr, xwl_surface_ptr->window_ptr);
     }
     wlmtk_workspace_map_window_with_hint(
         workspace_ptr, xwl_surface_ptr->window_ptr, &hint);
@@ -1862,8 +1885,11 @@ void _xwl_surface_handle_surface_commit(
         return;
     }
     if (NULL == xwl_surface_ptr->window_ptr) return;
-    // Size hints and the configuration (SIGHUP) may have changed.
+    // Size hints, modality and the configuration (SIGHUP) may have changed.
     _xwl_surface_update_window_properties(xwl_surface_ptr);
+    wlmtk_window_set_modal(
+        xwl_surface_ptr->window_ptr,
+        xwl_surface_ptr->wlr_xwayland_surface_ptr->modal);
 
     wlmtk_window_commit_size(
         xwl_surface_ptr->window_ptr,
@@ -2772,16 +2798,23 @@ void test_transient_then_modal(bs_test_t *test_ptr)
     BS_TEST_VERIFY_EQ(test_ptr, NULL, e_ptr->parent_container_ptr);
 
     // A surface with its own window (not modal) that gets a transient: It
-    // stays out of the parent. The window is only a marker here.
+    // stays out of the parent. Its window belongs to the parent's.
     dialog.modal = false;
     dialog.parent = NULL;
     wl_signal_emit_mutable(&dialog.events.set_parent, NULL);
-    dialog_ptr->window_ptr = (wlmtk_window_t*)&server;
+    dialog_ptr->window_ptr = wlmtk_test_window_create(NULL);
+    parent_ptr->window_ptr = wlmtk_test_window_create(NULL);
     dialog.parent = &parent;
     wl_signal_emit_mutable(&dialog.events.set_parent, NULL);
     BS_TEST_VERIFY_EQ(test_ptr, NULL, dialog_ptr->parent_surface_ptr);
     BS_TEST_VERIFY_EQ(test_ptr, NULL, e_ptr->parent_container_ptr);
+    BS_TEST_VERIFY_EQ(
+        test_ptr, parent_ptr->window_ptr,
+        wlmtk_window_get_parent(dialog_ptr->window_ptr));
+    wlmtk_window_destroy(dialog_ptr->window_ptr);
     dialog_ptr->window_ptr = NULL;
+    wlmtk_window_destroy(parent_ptr->window_ptr);
+    parent_ptr->window_ptr = NULL;
 
     wlmaker_xwl_surface_destroy(dialog_ptr);
     wlmaker_xwl_surface_destroy(parent_ptr);

@@ -35,6 +35,7 @@
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_scene.h>
+#include <wlr/types/wlr_xdg_dialog_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #undef WLR_USE_UNSTABLE
 
@@ -88,6 +89,11 @@ struct wlmaker_xdg_toplevel {
     struct wl_listener        set_title_listener;
     /** Listener for `set_app_id` of `wlr_xdg_toplevel::events`. */
     struct wl_listener        set_app_id_listener;
+
+    /** Listener for `set_modal` of the toplevel's `wlr_xdg_dialog_v1`. */
+    struct wl_listener        dialog_set_modal_listener;
+    /** Listener for `destroy` of the toplevel's `wlr_xdg_dialog_v1`. */
+    struct wl_listener        dialog_destroy_listener;
 
     /** Listener for the `new_popup` signal of the `wlr_xdg_surface`. */
     struct wl_listener        new_popup_listener;
@@ -240,6 +246,15 @@ static void _wlmaker_xdg_toplevel_handle_surface_commit(
     struct wl_listener *listener_ptr,
     void *data_ptr);
 
+static void _wlmaker_xdg_toplevel_handle_dialog_set_modal(
+    struct wl_listener *listener_ptr,
+    void *data_ptr);
+static void _wlmaker_xdg_toplevel_handle_dialog_destroy(
+    struct wl_listener *listener_ptr,
+    void *data_ptr);
+static void _wlmaker_xdg_toplevel_update_parent(
+    struct wlmaker_xdg_toplevel *wxt_ptr);
+
 static void _wlmaker_xdg_toplevel_handle_window_request_close(
     struct wl_listener *listener_ptr,
     void *data_ptr);
@@ -285,6 +300,9 @@ void wlmaker_xdg_toplevel_destroy(struct wlmaker_xdg_toplevel *wxt_ptr)
     wlmtk_util_disconnect_listener(&wxt_ptr->window_request_size_listener);
     wlmtk_util_disconnect_listener(&wxt_ptr->window_set_activated_listener);
     wlmtk_util_disconnect_listener(&wxt_ptr->window_request_close_listener);
+
+    wlmtk_util_disconnect_listener(&wxt_ptr->dialog_destroy_listener);
+    wlmtk_util_disconnect_listener(&wxt_ptr->dialog_set_modal_listener);
 
     wlmtk_util_disconnect_listener(&wxt_ptr->surface_commit_listener);
     wlmtk_util_disconnect_listener(&wxt_ptr->surface_unmap_listener);
@@ -334,6 +352,21 @@ void wlmaker_xdg_toplevel_set_server_side_decorated(
 {
     wlmaker_xdg_toplevel_ptr->client_server_side = server_side_decorated;
     _wlmaker_xdg_toplevel_apply_decoration(wlmaker_xdg_toplevel_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmaker_xdg_toplevel_set_dialog(
+    struct wlmaker_xdg_toplevel *wxt_ptr,
+    struct wlr_xdg_dialog_v1 *wlr_xdg_dialog_v1_ptr)
+{
+    wlmtk_util_connect_listener_signal(
+        &wlr_xdg_dialog_v1_ptr->events.set_modal,
+        &wxt_ptr->dialog_set_modal_listener,
+        _wlmaker_xdg_toplevel_handle_dialog_set_modal);
+    wlmtk_util_connect_listener_signal(
+        &wlr_xdg_dialog_v1_ptr->events.destroy,
+        &wxt_ptr->dialog_destroy_listener,
+        _wlmaker_xdg_toplevel_handle_dialog_destroy);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -428,8 +461,7 @@ struct wlmaker_xdg_toplevel *_wlmaker_xdg_toplevel_create_injected(
     wlmtk_window_set_app_id(wlmaker_xdg_toplevel_ptr->window_ptr,
                             wlr_xdg_toplevel_ptr->app_id,
                             wlr_xdg_toplevel_ptr->app_id);
-    wlmtk_window_set_dialog(wlmaker_xdg_toplevel_ptr->window_ptr,
-                            NULL != wlr_xdg_toplevel_ptr->parent);
+    _wlmaker_xdg_toplevel_update_parent(wlmaker_xdg_toplevel_ptr);
 
     wlmaker_xdg_toplevel_ptr->tracker_handle_ptr =
         wlmaker_toplevel_tracker_handle_create(
@@ -612,12 +644,11 @@ void _wlmaker_xdg_toplevel_try_map(struct wlmaker_xdg_toplevel *wxt_ptr)
 
     // Transients (eg. dialogs) are placed centered on their parent.
     wlmtk_window_placement_hint_t hint = {};
-    struct wlr_xdg_toplevel *parent_ptr = wxt_ptr->wlr_xdg_toplevel_ptr->parent;
-    if (NULL != parent_ptr && NULL != parent_ptr->base->data) {
-        struct wlmaker_xdg_toplevel *parent_wxt_ptr = parent_ptr->base->data;
-        if (NULL != wlmtk_window_get_workspace(parent_wxt_ptr->window_ptr)) {
-            hint.parent_ptr = parent_wxt_ptr->window_ptr;
-        }
+    wlmtk_window_t *parent_ptr = wlmtk_window_get_parent(wxt_ptr->window_ptr);
+    if (NULL != parent_ptr && NULL != wlmtk_window_get_workspace(parent_ptr)) {
+        hint.parent_ptr = parent_ptr;
+        workspace_ptr = wlmtk_workspace_for_transient(
+            workspace_ptr, wxt_ptr->window_ptr);
     }
     wlmtk_workspace_map_window_with_hint(
         workspace_ptr, wxt_ptr->window_ptr, &hint);
@@ -754,13 +785,49 @@ void _wlmaker_xdg_toplevel_handle_set_parent(
     struct wlmaker_xdg_toplevel *wlmaker_xdg_toplevel_ptr = BS_CONTAINER_OF(
         listener_ptr, struct wlmaker_xdg_toplevel, set_parent_listener);
 
-    // A toplevel with a parent is a dialog. wlmaker does not stack it on
-    // the parent yet; window organizers leave it alone.
-    if (NULL != wlmaker_xdg_toplevel_ptr->window_ptr) {
-        wlmtk_window_set_dialog(
-            wlmaker_xdg_toplevel_ptr->window_ptr,
-            NULL != wlmaker_xdg_toplevel_ptr->wlr_xdg_toplevel_ptr->parent);
-    }
+    _wlmaker_xdg_toplevel_update_parent(wlmaker_xdg_toplevel_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+/** Tells the window its parent. With one, it is a dialog. */
+void _wlmaker_xdg_toplevel_update_parent(struct wlmaker_xdg_toplevel *wxt_ptr)
+{
+    struct wlr_xdg_toplevel *parent_ptr = wxt_ptr->wlr_xdg_toplevel_ptr->parent;
+    wlmtk_window_set_dialog(wxt_ptr->window_ptr, NULL != parent_ptr);
+    struct wlmaker_xdg_toplevel *parent_wxt_ptr =
+        NULL != parent_ptr ? parent_ptr->base->data : NULL;
+    wlmtk_window_set_parent(
+        wxt_ptr->window_ptr,
+        NULL != parent_wxt_ptr ? parent_wxt_ptr->window_ptr : NULL);
+}
+
+/* ------------------------------------------------------------------------- */
+/** The client sets or unsets the dialog as modal. */
+void _wlmaker_xdg_toplevel_handle_dialog_set_modal(
+    struct wl_listener *listener_ptr,
+    __UNUSED__ void *data_ptr)
+{
+    struct wlmaker_xdg_toplevel *wxt_ptr = BS_CONTAINER_OF(
+        listener_ptr, struct wlmaker_xdg_toplevel, dialog_set_modal_listener);
+    struct wlr_xdg_dialog_v1 *wlr_xdg_dialog_v1_ptr =
+        wlr_xdg_dialog_v1_try_from_wlr_xdg_toplevel(
+            wxt_ptr->wlr_xdg_toplevel_ptr);
+    wlmtk_window_set_modal(
+        wxt_ptr->window_ptr,
+        NULL != wlr_xdg_dialog_v1_ptr && wlr_xdg_dialog_v1_ptr->modal);
+}
+
+/* ------------------------------------------------------------------------- */
+/** The toplevel is no dialog any more. */
+void _wlmaker_xdg_toplevel_handle_dialog_destroy(
+    struct wl_listener *listener_ptr,
+    __UNUSED__ void *data_ptr)
+{
+    struct wlmaker_xdg_toplevel *wxt_ptr = BS_CONTAINER_OF(
+        listener_ptr, struct wlmaker_xdg_toplevel, dialog_destroy_listener);
+    wlmtk_util_disconnect_listener(&wxt_ptr->dialog_destroy_listener);
+    wlmtk_util_disconnect_listener(&wxt_ptr->dialog_set_modal_listener);
+    wlmtk_window_set_modal(wxt_ptr->window_ptr, false);
 }
 
 /* ------------------------------------------------------------------------- */

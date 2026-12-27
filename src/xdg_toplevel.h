@@ -28,6 +28,7 @@
 #include "toolkit/toolkit.h"
 
 struct wlr_surface;
+struct wlr_xdg_dialog_v1;
 struct wlr_xdg_toplevel;
 struct wlmaker_xdg_toplevel;
 
@@ -59,6 +60,11 @@ void wlmaker_xdg_toplevel_destroy(
 void wlmaker_xdg_toplevel_set_server_side_decorated(
     struct wlmaker_xdg_toplevel *wlmaker_xdg_toplevel_ptr,
     bool server_side_decorated);
+
+/** The client made the XDG toplevel a dialog: Follows whether it is modal. */
+void wlmaker_xdg_toplevel_set_dialog(
+    struct wlmaker_xdg_toplevel *wxt_ptr,
+    struct wlr_xdg_dialog_v1 *wlr_xdg_dialog_v1_ptr);
 
 /**
  * The window attribute `ServerDecoration` for the toplevel's app ID.

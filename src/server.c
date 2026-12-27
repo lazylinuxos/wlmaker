@@ -45,12 +45,12 @@
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_xdg_activation_v1.h>
-#include <wlr/types/wlr_xdg_dialog_v1.h>
 #include <wlr/types/wlr_xdg_toplevel_tag_v1.h>
 #undef WLR_USE_UNSTABLE
 
 #include "action.h"
 #include "default_configuration.h"
+#include "gtk_shell.h"
 #include "input/manager.h"
 #include "task_list.h"
 #include "toolkit/toolkit.h"
@@ -380,15 +380,12 @@ wlmaker_server_t *wlmaker_server_create(
         return NULL;
     }
 
-    // Toplevel tags and dialog hints: Offered, not used yet. KDE's window
-    // system plugin (KF6) takes them for granted and crashed without them
-    // (Spectacle, as it shows its window).
+    // Toplevel tags: Offered, not used yet. KDE's window system plugin (KF6)
+    // takes them for granted and crashed without them (Spectacle, as it shows
+    // its window).
     if (NULL == wlr_xdg_toplevel_tag_manager_v1_create(
             server_ptr->wl_display_ptr, 1)) {
         bs_log(BS_WARNING, "Failed wlr_xdg_toplevel_tag_manager_v1_create()");
-    }
-    if (NULL == wlr_xdg_wm_dialog_v1_create(server_ptr->wl_display_ptr, 1)) {
-        bs_log(BS_WARNING, "Failed wlr_xdg_wm_dialog_v1_create()");
     }
 
     server_ptr->wlr_xdg_activation_v1_ptr = wlr_xdg_activation_v1_create(
@@ -423,6 +420,13 @@ wlmaker_server_t *wlmaker_server_create(
 
     server_ptr->dock_control_ptr = wlmaker_dock_control_create(server_ptr);
     if (NULL == server_ptr->dock_control_ptr) {
+        wlmaker_server_destroy(server_ptr);
+        return NULL;
+    }
+
+    if (!wlmaker_gtk_shell_create(server_ptr->wl_display_ptr)) {
+        bs_log(BS_ERROR, "Failed wlmaker_gtk_shell_create(%p)",
+               server_ptr->wl_display_ptr);
         wlmaker_server_destroy(server_ptr);
         return NULL;
     }

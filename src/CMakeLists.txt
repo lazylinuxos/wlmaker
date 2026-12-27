@@ -68,6 +68,7 @@ set(public_header_files
   dockapp_prefs.h
   i18n.h
   dockapps.h
+  gtk_shell.h
   icon_manager.h
   idle.h
   input_observation.h
@@ -114,6 +115,7 @@ target_sources(wlmaker_lib PRIVATE
   i18n.c
   dockapps.c
   dynamic_workspaces.c
+  gtk_shell.c
   icon_manager.c
   force_close.c
   idle.c
