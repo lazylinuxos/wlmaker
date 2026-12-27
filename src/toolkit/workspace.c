@@ -2112,6 +2112,7 @@ static void test_send(bs_test_t *test_ptr);
 static void test_window_position(bs_test_t *test_ptr);
 static void test_raise_lower(bs_test_t *test_ptr);
 static void test_modal(bs_test_t *test_ptr);
+static void test_modal_after_map(bs_test_t *test_ptr);
 static void test_modal_elsewhere(bs_test_t *test_ptr);
 static void test_modal_fullscreen(bs_test_t *test_ptr);
 static void test_reposition(bs_test_t *test_ptr);
@@ -2149,6 +2150,7 @@ static const bs_test_case_t _wlmtk_workspace_test_cases[] = {
     { 1, "window_position", test_window_position },
     { 1, "raise_lower", test_raise_lower },
     { 1, "modal", test_modal },
+    { 1, "modal_after_map", test_modal_after_map },
     { 1, "modal_elsewhere", test_modal_elsewhere },
     { 1, "modal_fullscreen", test_modal_fullscreen },
     { 1, "reposition", test_reposition },
@@ -3474,6 +3476,40 @@ void test_modal(bs_test_t *test_ptr)
     wlmtk_window_destroy(other);
     for (int i = 0; i < 3; ++i) wlmtk_element_destroy(&fe[i]->element);
     wlr_output_layout_remove(c_ptr->wlr_output_layout_ptr, &o1);
+}
+
+/* ------------------------------------------------------------------------- */
+/** The dialog tells whose it is, and that it is modal, once it is mapped. */
+void test_modal_after_map(bs_test_t *test_ptr)
+{
+    struct _wlmtk_workspace_test_context *c_ptr = bs_test_context(test_ptr);
+    wlmtk_workspace_t *ws_ptr = c_ptr->workspace_ptr;
+    wlmtk_workspace_enable(ws_ptr, true);
+
+    wlmtk_fake_element_t *fe[2];
+    for (int i = 0; i < 2; ++i) {
+        fe[i] = wlmtk_fake_element_create();
+        BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, fe[i]);
+    }
+    wlmtk_window_t *dialog = _wlmtk_workspace_test_map_at(ws_ptr, fe[1], 0);
+    wlmtk_window_t *app = _wlmtk_workspace_test_map_at(ws_ptr, fe[0], 0);
+    BS_TEST_VERIFY_EQ(
+        test_ptr, wlmtk_dlnode_from_window(app), ws_ptr->windows.head_ptr);
+
+    wlmtk_window_set_parent(dialog, app);
+    BS_TEST_VERIFY_EQ(
+        test_ptr, wlmtk_dlnode_from_window(dialog), ws_ptr->windows.head_ptr);
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_window_is_activated(app));
+
+    wlmtk_window_set_modal(dialog, true);
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmtk_window_is_activated(app));
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_window_is_activated(dialog));
+
+    wlmtk_workspace_unmap_window(ws_ptr, dialog);
+    wlmtk_window_destroy(dialog);
+    wlmtk_workspace_unmap_window(ws_ptr, app);
+    wlmtk_window_destroy(app);
+    for (int i = 0; i < 2; ++i) wlmtk_element_destroy(&fe[i]->element);
 }
 
 /* ------------------------------------------------------------------------- */

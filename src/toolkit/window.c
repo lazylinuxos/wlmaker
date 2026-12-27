@@ -789,6 +789,26 @@ bool wlmtk_window_is_dialog(wlmtk_window_t *window_ptr)
 }
 
 /* ------------------------------------------------------------------------- */
+/**
+ * If the window belongs to the activated one: Puts it above, and hands over the
+ * activation to the dialog that blocks that one.
+ */
+static void _wlmtk_window_settle_transient(wlmtk_window_t *window_ptr)
+{
+    wlmtk_workspace_t *workspace_ptr = window_ptr->workspace_ptr;
+    if (NULL == workspace_ptr) return;
+    wlmtk_window_t *activated_ptr = wlmtk_workspace_get_activated_window(
+        workspace_ptr);
+    if (NULL == activated_ptr || activated_ptr == window_ptr ||
+        !wlmtk_window_belongs_to(window_ptr, activated_ptr)) return;
+
+    if (!wlmtk_window_is_minimized(window_ptr)) {
+        wlmtk_workspace_raise_window(workspace_ptr, window_ptr);
+    }
+    wlmtk_workspace_activate_window(workspace_ptr, activated_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
 void wlmtk_window_set_parent(
     wlmtk_window_t *window_ptr,
     wlmtk_window_t *parent_ptr)
@@ -806,6 +826,7 @@ void wlmtk_window_set_parent(
         bs_dllist_push_back(&parent_ptr->transients,
                             &window_ptr->transient_dlnode);
     }
+    _wlmtk_window_settle_transient(window_ptr);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -828,7 +849,9 @@ bool wlmtk_window_belongs_to(
 /* ------------------------------------------------------------------------- */
 void wlmtk_window_set_modal(wlmtk_window_t *window_ptr, bool modal)
 {
+    if (window_ptr->modal == modal) return;
     window_ptr->modal = modal;
+    _wlmtk_window_settle_transient(window_ptr);
 }
 
 /* ------------------------------------------------------------------------- */
