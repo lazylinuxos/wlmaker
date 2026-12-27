@@ -402,6 +402,11 @@ static void _transfer_windows(
         if (NULL == wlr_output_ptr ||
             wlr_output_ptr == wlmtk_window_get_wlr_output(window_ptr)) {
             wlmtk_workspace_transfer_window(window_ptr, to_ptr);
+            // The modal dialog it waits for may have come along.
+            if (NULL != n && from_ptr != wlmtk_window_get_workspace(
+                    wlmtk_window_from_dlnode(n))) {
+                n = wlmtk_workspace_get_windows_dllist(from_ptr)->tail_ptr;
+            }
         }
     }
 }

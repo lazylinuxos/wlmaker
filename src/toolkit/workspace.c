@@ -261,6 +261,12 @@ static const int _wlmtk_workspace_placement_step = 24;
 
 static wlmtk_window_t *_wlmtk_workspace_topmost_visible_window(
     wlmtk_workspace_t *workspace_ptr);
+static void _wlmtk_workspace_activate_neighbor(
+    wlmtk_workspace_t *workspace_ptr,
+    bool next);
+static wlmtk_window_t *_wlmtk_workspace_bring_blocker(
+    wlmtk_workspace_t *workspace_ptr,
+    wlmtk_window_t *window_ptr);
 static bool _wlmtk_workspace_release_window(
     wlmtk_workspace_t *workspace_ptr,
     wlmtk_window_t *window_ptr);
@@ -275,6 +281,9 @@ static void _wlmtk_workspace_refocus_moved_window(
     wlmtk_container_t *container_ptr,
     wlmtk_window_t *window_ptr);
 static void _wlmtk_workspace_stack_fullscreen_for(
+    wlmtk_workspace_t *workspace_ptr,
+    wlmtk_window_t *window_ptr);
+static void _wlmtk_workspace_stack_on_top(
     wlmtk_workspace_t *workspace_ptr,
     wlmtk_window_t *window_ptr);
 
@@ -713,6 +722,19 @@ void wlmtk_workspace_map_window_with_hint(
 }
 
 /* ------------------------------------------------------------------------- */
+wlmtk_workspace_t *wlmtk_workspace_for_transient(
+    wlmtk_workspace_t *workspace_ptr,
+    wlmtk_window_t *window_ptr)
+{
+    wlmtk_workspace_t *parent_workspace_ptr = wlmtk_window_get_workspace(
+        wlmtk_window_get_parent(window_ptr));
+    if (parent_workspace_ptr->shown || wlmtk_window_is_modal(window_ptr)) {
+        return parent_workspace_ptr;
+    }
+    return workspace_ptr;
+}
+
+/* ------------------------------------------------------------------------- */
 void wlmtk_workspace_unmap_window(wlmtk_workspace_t *workspace_ptr,
                                    wlmtk_window_t *window_ptr)
 {
@@ -732,8 +754,14 @@ void wlmtk_workspace_unmap_window(wlmtk_workspace_t *workspace_ptr,
 
     if (need_activation) {
         // FIXME: What about raising?
-        _wlmtk_workspace_reactivate(
-            workspace_ptr, _wlmtk_workspace_topmost_visible_window(workspace_ptr));
+        wlmtk_window_t *next_ptr = wlmtk_window_get_parent(window_ptr);
+        if (NULL == next_ptr ||
+            workspace_ptr != wlmtk_window_get_workspace(next_ptr) ||
+            wlmtk_window_is_minimized(next_ptr) ||
+            next_ptr != wlmtk_window_get_blocker(next_ptr)) {
+            next_ptr = _wlmtk_workspace_topmost_visible_window(workspace_ptr);
+        }
+        _wlmtk_workspace_reactivate(workspace_ptr, next_ptr);
     }
 }
 
@@ -857,12 +885,9 @@ void wlmtk_workspace_window_to_fullscreen(
         _wlmtk_workspace_refocus_moved_window(
             workspace_ptr, &workspace_ptr->window_container, window_ptr);
 
-        // The un-fullscreened window will come on top of the container. Also
-        // reflect that in @ref wlmtk_workspace_t::windows.
-        bs_dllist_remove(&workspace_ptr->windows,
-                         wlmtk_dlnode_from_window(window_ptr));
-        bs_dllist_push_front(&workspace_ptr->windows,
-                             wlmtk_dlnode_from_window(window_ptr));
+        // The un-fullscreened window will come on top of the container, below
+        // the windows belonging to it.
+        _wlmtk_workspace_stack_on_top(workspace_ptr, window_ptr);
     }
 }
 
@@ -897,7 +922,6 @@ void wlmtk_workspace_set_release_button(
 }
 
 /* ------------------------------------------------------------------------- */
-/** Acticates `window_ptr`. Will de-activate an earlier window. */
 void wlmtk_workspace_activate_window(
     wlmtk_workspace_t *workspace_ptr,
     wlmtk_window_t *window_ptr)
@@ -908,6 +932,13 @@ void wlmtk_workspace_activate_window(
         !wlmtk_desktop_locked(workspace_ptr->desktop_ptr)) {
         wlmtk_desktop_switch_to_workspace(
             workspace_ptr->desktop_ptr, workspace_ptr);
+    }
+
+    // A disabled workspace only notes the window: Its dialog comes up once
+    // the workspace is enabled.
+    if (NULL != window_ptr && workspace_ptr->enabled) {
+        window_ptr = _wlmtk_workspace_bring_blocker(workspace_ptr, window_ptr);
+        if (NULL == window_ptr) return;
     }
 
     // Nothing to do.
@@ -942,40 +973,14 @@ wlmtk_window_t *wlmtk_workspace_get_activated_window(
 void wlmtk_workspace_activate_previous_window(
     wlmtk_workspace_t *workspace_ptr)
 {
-    bs_dllist_node_t *dlnode_ptr = NULL;
-    if (NULL != workspace_ptr->activated_window_ptr) {
-        dlnode_ptr = wlmtk_dlnode_from_window(
-            workspace_ptr->activated_window_ptr);
-        dlnode_ptr = dlnode_ptr->prev_ptr;
-    }
-    if (NULL == dlnode_ptr) {
-        dlnode_ptr = workspace_ptr->windows.tail_ptr;
-    }
-
-    if (NULL == dlnode_ptr) return;
-
-    wlmtk_workspace_activate_window(
-        workspace_ptr, wlmtk_window_from_dlnode(dlnode_ptr));
+    _wlmtk_workspace_activate_neighbor(workspace_ptr, false);
 }
 
 /* ------------------------------------------------------------------------- */
 void wlmtk_workspace_activate_next_window(
     wlmtk_workspace_t *workspace_ptr)
 {
-    bs_dllist_node_t *dlnode_ptr = NULL;
-    if (NULL != workspace_ptr->activated_window_ptr) {
-        dlnode_ptr = wlmtk_dlnode_from_window(
-            workspace_ptr->activated_window_ptr);
-        dlnode_ptr = dlnode_ptr->next_ptr;
-    }
-    if (NULL == dlnode_ptr) {
-        dlnode_ptr = workspace_ptr->windows.head_ptr;
-    }
-
-    if (NULL == dlnode_ptr) return;
-
-    wlmtk_workspace_activate_window(
-        workspace_ptr, wlmtk_window_from_dlnode(dlnode_ptr));
+    _wlmtk_workspace_activate_neighbor(workspace_ptr, true);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -995,13 +1000,7 @@ void wlmtk_workspace_raise_window(
     // being full-screen.
     if (wlmtk_window_element(window_ptr)->parent_container_ptr !=
         &workspace_ptr->window_container) return;
-
-    bs_dllist_remove(&workspace_ptr->windows,
-                     wlmtk_dlnode_from_window(window_ptr));
-    bs_dllist_push_front(&workspace_ptr->windows,
-                         wlmtk_dlnode_from_window(window_ptr));
-    wlmtk_container_raise_element_to_top(&workspace_ptr->window_container,
-                                         wlmtk_window_element(window_ptr));
+    _wlmtk_workspace_stack_on_top(workspace_ptr, window_ptr);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1019,6 +1018,13 @@ void wlmtk_workspace_lower_window(
                         wlmtk_dlnode_from_window(window_ptr));
     wlmtk_container_lower_element_to_bottom(&workspace_ptr->window_container,
                                             wlmtk_window_element(window_ptr));
+
+    // It stays above the window it belongs to.
+    wlmtk_window_t *parent_ptr = wlmtk_window_get_parent(window_ptr);
+    if (NULL != parent_ptr &&
+        workspace_ptr == wlmtk_window_get_workspace(parent_ptr)) {
+        wlmtk_workspace_lower_window(workspace_ptr, parent_ptr);
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1035,7 +1041,8 @@ void wlmtk_workspace_raise_lower_window(
     }
 
     // As Window Maker's wRaiseLowerFrame: Raised if a window above overlaps
-    // it, else lowered. A full-screen window does not count.
+    // it, else lowered. A full-screen window does not count, nor do the
+    // windows that belong to it: They are above it either way.
     struct wlr_box box = wlmtk_window_get_bounding_box(window_ptr);
     for (bs_dllist_node_t *dlnode_ptr =
              workspace_ptr->window_container.elements.head_ptr;
@@ -1047,7 +1054,8 @@ void wlmtk_workspace_raise_lower_window(
         wlmtk_window_t *above_ptr = wlmtk_window_from_element(
             above_element_ptr);
         if (!above_element_ptr->visible ||
-            wlmtk_window_is_fullscreen(above_ptr)) continue;
+            wlmtk_window_is_fullscreen(above_ptr) ||
+            wlmtk_window_belongs_to(above_ptr, window_ptr)) continue;
         struct wlr_box above_box = wlmtk_window_get_bounding_box(above_ptr);
         struct wlr_box intersection;
         if (wlr_box_intersection(&intersection, &box, &above_box)) {
@@ -1144,10 +1152,119 @@ wlmtk_window_t *_wlmtk_workspace_topmost_visible_window(
             wlmtk_element_t *element_ptr =
                 wlmtk_element_from_dlnode(dlnode_ptr);
             if (!element_ptr->visible) continue;
-            return wlmtk_window_from_element(element_ptr);
+            wlmtk_window_t *window_ptr = wlmtk_window_from_element(
+                element_ptr);
+            // Activating it would restore the dialog that was minimized.
+            if (window_ptr != wlmtk_window_get_blocker(window_ptr)) continue;
+            return window_ptr;
         }
     }
     return NULL;
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * Activates the window after or before the activated one, going around. Skips
+ * the windows that wait for a dialog of this workspace: The dialog has its
+ * own turn.
+ *
+ * @param workspace_ptr
+ * @param next
+ */
+void _wlmtk_workspace_activate_neighbor(
+    wlmtk_workspace_t *workspace_ptr,
+    bool next)
+{
+    bs_dllist_node_t *dlnode_ptr = NULL;
+    if (NULL != workspace_ptr->activated_window_ptr) {
+        dlnode_ptr = wlmtk_dlnode_from_window(
+            workspace_ptr->activated_window_ptr);
+    }
+    for (size_t i = bs_dllist_size(&workspace_ptr->windows); 0 < i; --i) {
+        if (NULL != dlnode_ptr) {
+            dlnode_ptr = next ? dlnode_ptr->next_ptr : dlnode_ptr->prev_ptr;
+        }
+        if (NULL == dlnode_ptr) {
+            dlnode_ptr = next ? workspace_ptr->windows.head_ptr :
+                workspace_ptr->windows.tail_ptr;
+        }
+        wlmtk_window_t *window_ptr = wlmtk_window_from_dlnode(dlnode_ptr);
+        wlmtk_window_t *blocker_ptr = wlmtk_window_get_blocker(window_ptr);
+        if (blocker_ptr == window_ptr ||
+            workspace_ptr != wlmtk_window_get_workspace(blocker_ptr)) {
+            wlmtk_workspace_activate_window(workspace_ptr, window_ptr);
+            return;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * Puts the window, which is in the window container, on top of it. The windows
+ * belonging to it go above it.
+ */
+void _wlmtk_workspace_stack_on_top(
+    wlmtk_workspace_t *workspace_ptr,
+    wlmtk_window_t *window_ptr)
+{
+    bs_dllist_remove(&workspace_ptr->windows,
+                     wlmtk_dlnode_from_window(window_ptr));
+    bs_dllist_push_front(&workspace_ptr->windows,
+                         wlmtk_dlnode_from_window(window_ptr));
+    wlmtk_container_raise_element_to_top(&workspace_ptr->window_container,
+                                         wlmtk_window_element(window_ptr));
+
+    // The windows belonging to it go above it, from the lowest one up: They
+    // keep their order.
+    bs_dllist_node_t *dlnode_ptr = workspace_ptr->windows.tail_ptr;
+    while (dlnode_ptr != wlmtk_dlnode_from_window(window_ptr)) {
+        wlmtk_window_t *w_ptr = wlmtk_window_from_dlnode(dlnode_ptr);
+        dlnode_ptr = dlnode_ptr->prev_ptr;
+        if (wlmtk_window_is_minimized(w_ptr) ||
+            wlmtk_window_element(w_ptr)->parent_container_ptr !=
+            &workspace_ptr->window_container ||
+            !wlmtk_window_belongs_to(w_ptr, window_ptr)) continue;
+        bs_dllist_remove(&workspace_ptr->windows,
+                         wlmtk_dlnode_from_window(w_ptr));
+        bs_dllist_push_front(&workspace_ptr->windows,
+                             wlmtk_dlnode_from_window(w_ptr));
+        wlmtk_container_raise_element_to_top(
+            &workspace_ptr->window_container, wlmtk_window_element(w_ptr));
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * Brings up the modal dialog that `window_ptr` waits for: Raises it, restores
+ * it if minimized, and fetches it from a workspace that is not shown.
+ *
+ * @param workspace_ptr
+ * @param window_ptr
+ *
+ * @return The window to activate in `workspace_ptr`: `window_ptr` if it waits
+ *     for none, or NULL if the dialog was activated on another output.
+ */
+wlmtk_window_t *_wlmtk_workspace_bring_blocker(
+    wlmtk_workspace_t *workspace_ptr,
+    wlmtk_window_t *window_ptr)
+{
+    wlmtk_window_t *blocker_ptr = wlmtk_window_get_blocker(window_ptr);
+    if (blocker_ptr == window_ptr) return window_ptr;
+
+    wlmtk_workspace_t *from_ptr = wlmtk_window_get_workspace(blocker_ptr);
+    if (from_ptr != workspace_ptr) {
+        if (from_ptr->shown) {
+            wlmtk_workspace_raise_window(from_ptr, blocker_ptr);
+            wlmtk_workspace_activate_window(from_ptr, blocker_ptr);
+            return NULL;
+        }
+        wlmtk_workspace_send_window(blocker_ptr, workspace_ptr);
+    }
+    wlmtk_workspace_raise_window(workspace_ptr, blocker_ptr);
+    // It may be the activated window already, and `window_ptr` have become
+    // fullscreen since.
+    _wlmtk_workspace_stack_fullscreen_for(workspace_ptr, blocker_ptr);
+    return blocker_ptr;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1994,6 +2111,9 @@ static void test_output_windows(bs_test_t *test_ptr);
 static void test_send(bs_test_t *test_ptr);
 static void test_window_position(bs_test_t *test_ptr);
 static void test_raise_lower(bs_test_t *test_ptr);
+static void test_modal(bs_test_t *test_ptr);
+static void test_modal_elsewhere(bs_test_t *test_ptr);
+static void test_modal_fullscreen(bs_test_t *test_ptr);
 static void test_reposition(bs_test_t *test_ptr);
 static void test_fullscreen_keeps_activation(bs_test_t *test_ptr);
 static void test_fullscreen_stacking(bs_test_t *test_ptr);
@@ -2028,6 +2148,9 @@ static const bs_test_case_t _wlmtk_workspace_test_cases[] = {
     { 1, "send", test_send },
     { 1, "window_position", test_window_position },
     { 1, "raise_lower", test_raise_lower },
+    { 1, "modal", test_modal },
+    { 1, "modal_elsewhere", test_modal_elsewhere },
+    { 1, "modal_fullscreen", test_modal_fullscreen },
     { 1, "reposition", test_reposition },
     { 1, "fullscreen_keeps_activation", test_fullscreen_keeps_activation },
     { 1, "fullscreen_stacking", test_fullscreen_stacking },
@@ -3240,6 +3363,229 @@ void test_raise_lower(bs_test_t *test_ptr)
         }
         if (NULL != fe[i]) wlmtk_element_destroy(&fe[i]->element);
     }
+    wlr_output_layout_remove(c_ptr->wlr_output_layout_ptr, &o1);
+}
+
+/* ------------------------------------------------------------------------- */
+/** Creates a window of 100x100 with `fe_ptr`, and maps it at (x, 0). */
+static wlmtk_window_t *_wlmtk_workspace_test_map_at(
+    wlmtk_workspace_t *workspace_ptr,
+    wlmtk_fake_element_t *fe_ptr,
+    int x)
+{
+    wlmtk_fake_element_set_dimensions(fe_ptr, 100, 100);
+    wlmtk_window_t *window_ptr = wlmtk_test_window_create(&fe_ptr->element);
+    BS_ASSERT(NULL != window_ptr);
+    wlmtk_workspace_map_window(workspace_ptr, window_ptr);
+    wlmtk_workspace_set_window_position(workspace_ptr, window_ptr, x, 0);
+    return window_ptr;
+}
+
+/* ------------------------------------------------------------------------- */
+/** A press on a window that waits for its modal dialog brings that one up. */
+void test_modal(bs_test_t *test_ptr)
+{
+    struct _wlmtk_workspace_test_context *c_ptr = bs_test_context(test_ptr);
+    wlmtk_workspace_t *ws_ptr = c_ptr->workspace_ptr;
+    const bs_dllist_t *windows_ptr = wlmtk_workspace_get_windows_dllist(ws_ptr);
+    struct wlr_output o1 = { .width = 800, .height = 600, .scale = 1 };
+    wlmtk_test_wlr_output_init(&o1);
+    wlr_output_layout_add(c_ptr->wlr_output_layout_ptr, &o1, 0, 0);
+    wlmtk_workspace_refresh_output_layout(ws_ptr);
+    wlmtk_element_set_visible(wlmtk_workspace_window_element(ws_ptr), true);
+    wlmtk_workspace_enable(ws_ptr, true);
+
+    wlmtk_fake_element_t *fe[3];
+    for (int i = 0; i < 3; ++i) {
+        fe[i] = wlmtk_fake_element_create();
+        BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, fe[i]);
+    }
+    wlmtk_window_t *app = _wlmtk_workspace_test_map_at(ws_ptr, fe[0], 0);
+    wlmtk_window_t *dialog = _wlmtk_workspace_test_map_at(ws_ptr, fe[1], 400);
+    wlmtk_window_t *other = _wlmtk_workspace_test_map_at(ws_ptr, fe[2], 200);
+
+    // No cycles, and nothing blocks without being modal.
+    wlmtk_window_set_parent(dialog, app);
+    wlmtk_window_set_parent(app, dialog);
+    BS_TEST_VERIFY_EQ(test_ptr, NULL, wlmtk_window_get_parent(app));
+    BS_TEST_VERIFY_EQ(test_ptr, app, wlmtk_window_get_blocker(app));
+    wlmtk_window_set_modal(dialog, true);
+    BS_TEST_VERIFY_EQ(test_ptr, dialog, wlmtk_window_get_blocker(app));
+    BS_TEST_VERIFY_EQ(test_ptr, dialog, wlmtk_window_get_blocker(dialog));
+
+    // The press reaches neither the application nor activates it.
+    wlmtk_element_t *ws_element_ptr = wlmtk_workspace_window_element(ws_ptr);
+    wlmtk_pointer_motion_event_t mev = { .x = 50, .y = 50 };
+    wlmtk_element_pointer_motion(ws_element_ptr, &mev);
+    static const wlmtk_button_event_type_t types[] = {
+        WLMTK_BUTTON_DOWN, WLMTK_BUTTON_UP, WLMTK_BUTTON_CLICK };
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
+        wlmtk_button_event_t bev = { .button = BTN_LEFT, .type = types[i] };
+        BS_TEST_VERIFY_TRUE(
+            test_ptr, wlmtk_element_pointer_button(ws_element_ptr, &bev));
+        BS_TEST_VERIFY_FALSE(test_ptr, fe[0]->pointer_button_called);
+    }
+    BS_TEST_VERIFY_EQ(
+        test_ptr, dialog, wlmtk_workspace_get_activated_window(ws_ptr));
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmtk_window_is_activated(app));
+    // Both are above the other window, the dialog on top.
+    BS_TEST_VERIFY_EQ(
+        test_ptr, wlmtk_dlnode_from_window(dialog), windows_ptr->head_ptr);
+    BS_TEST_VERIFY_EQ(
+        test_ptr, wlmtk_dlnode_from_window(other), windows_ptr->tail_ptr);
+
+    // Going through the windows skips the application, in both directions.
+    wlmtk_workspace_activate_next_window(ws_ptr);
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_window_is_activated(other));
+    wlmtk_workspace_activate_next_window(ws_ptr);
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_window_is_activated(dialog));
+    wlmtk_workspace_activate_previous_window(ws_ptr);
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_window_is_activated(other));
+
+    // Lowered, it stays above the application.
+    wlmtk_workspace_lower_window(ws_ptr, dialog);
+    BS_TEST_VERIFY_EQ(
+        test_ptr, wlmtk_dlnode_from_window(app), windows_ptr->tail_ptr);
+
+    // Minimized, it stays so until the application is wanted.
+    wlmtk_workspace_activate_window(ws_ptr, dialog);
+    wlmtk_workspace_minimize_window(ws_ptr, dialog);
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_window_is_minimized(dialog));
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_window_is_activated(other));
+    wlmtk_workspace_activate_window(ws_ptr, app);
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmtk_window_is_minimized(dialog));
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_window_is_activated(dialog));
+
+    // Closed: Back to the application, not to the window on top.
+    wlmtk_workspace_raise_window(ws_ptr, other);
+    wlmtk_workspace_unmap_window(ws_ptr, dialog);
+    BS_TEST_VERIFY_EQ(test_ptr, app, wlmtk_window_get_blocker(app));
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_window_is_activated(app));
+    wlmtk_button_event_t bev = { .button = BTN_LEFT, .type = WLMTK_BUTTON_DOWN };
+    wlmtk_element_pointer_button(ws_element_ptr, &bev);
+    BS_TEST_VERIFY_TRUE(test_ptr, fe[0]->pointer_button_called);
+
+    // Either one may go first.
+    wlmtk_workspace_unmap_window(ws_ptr, app);
+    wlmtk_window_destroy(app);
+    BS_TEST_VERIFY_EQ(test_ptr, NULL, wlmtk_window_get_parent(dialog));
+    wlmtk_window_destroy(dialog);
+    wlmtk_workspace_unmap_window(ws_ptr, other);
+    wlmtk_window_destroy(other);
+    for (int i = 0; i < 3; ++i) wlmtk_element_destroy(&fe[i]->element);
+    wlr_output_layout_remove(c_ptr->wlr_output_layout_ptr, &o1);
+}
+
+/* ------------------------------------------------------------------------- */
+/** The dialog is fetched from a workspace that is not shown. */
+void test_modal_elsewhere(bs_test_t *test_ptr)
+{
+    struct _wlmtk_workspace_test_context *c_ptr = bs_test_context(test_ptr);
+    wlmtk_workspace_t *ws_ptr = c_ptr->workspace_ptr;
+    wlmtk_workspace_t *ws2_ptr = wlmtk_workspace_create(
+        c_ptr->wlr_output_layout_ptr, "2", &_wlmtk_workspace_test_tile_style);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, ws2_ptr);
+    wlmtk_workspace_enable(ws_ptr, true);
+    wlmtk_workspace_set_shown(ws_ptr, true);
+    wlmtk_workspace_set_shown(ws2_ptr, false);
+
+    wlmtk_fake_element_t *fe[2];
+    for (int i = 0; i < 2; ++i) {
+        fe[i] = wlmtk_fake_element_create();
+        BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, fe[i]);
+    }
+    wlmtk_window_t *dialog = _wlmtk_workspace_test_map_at(ws2_ptr, fe[1], 0);
+    wlmtk_window_t *app = _wlmtk_workspace_test_map_at(ws_ptr, fe[0], 0);
+    wlmtk_window_set_parent(dialog, app);
+    wlmtk_window_set_modal(dialog, true);
+
+    wlmtk_workspace_activate_window(ws_ptr, app);
+    BS_TEST_VERIFY_EQ(test_ptr, ws_ptr, wlmtk_window_get_workspace(dialog));
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_window_is_activated(dialog));
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmtk_window_is_activated(app));
+
+    // Shown on another output: Activated there.
+    wlmtk_workspace_transfer_window(dialog, ws2_ptr);
+    wlmtk_workspace_set_shown(ws2_ptr, true);
+    wlmtk_workspace_enable(ws2_ptr, true);
+    wlmtk_workspace_activate_window(ws_ptr, app);
+    BS_TEST_VERIFY_EQ(test_ptr, ws2_ptr, wlmtk_window_get_workspace(dialog));
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_window_is_activated(dialog));
+
+    wlmtk_workspace_unmap_window(ws2_ptr, dialog);
+
+    // Opens next to the application. Unless modal, only where that is shown.
+    BS_TEST_VERIFY_EQ(
+        test_ptr, ws_ptr, wlmtk_workspace_for_transient(ws2_ptr, dialog));
+    wlmtk_workspace_set_shown(ws_ptr, false);
+    BS_TEST_VERIFY_EQ(
+        test_ptr, ws_ptr, wlmtk_workspace_for_transient(ws2_ptr, dialog));
+    wlmtk_window_set_modal(dialog, false);
+    BS_TEST_VERIFY_EQ(
+        test_ptr, ws2_ptr, wlmtk_workspace_for_transient(ws2_ptr, dialog));
+
+    wlmtk_window_destroy(dialog);
+    wlmtk_workspace_unmap_window(ws_ptr, app);
+    wlmtk_window_destroy(app);
+    for (int i = 0; i < 2; ++i) wlmtk_element_destroy(&fe[i]->element);
+    wlmtk_workspace_destroy(ws2_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+/** The application goes fullscreen while its dialog is up: It stays below. */
+void test_modal_fullscreen(bs_test_t *test_ptr)
+{
+    struct _wlmtk_workspace_test_context *c_ptr = bs_test_context(test_ptr);
+    wlmtk_workspace_t *ws_ptr = c_ptr->workspace_ptr;
+    struct wlr_output o1 = { .width = 800, .height = 600, .scale = 1 };
+    wlmtk_test_wlr_output_init(&o1);
+    wlr_output_layout_add(c_ptr->wlr_output_layout_ptr, &o1, 0, 0);
+    wlmtk_workspace_refresh_output_layout(ws_ptr);
+    wlmtk_workspace_enable(ws_ptr, true);
+
+    wlmtk_fake_element_t *fe[2];
+    for (int i = 0; i < 2; ++i) {
+        fe[i] = wlmtk_fake_element_create();
+        BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, fe[i]);
+    }
+    wlmtk_window_t *app = _wlmtk_workspace_test_map_at(ws_ptr, fe[0], 0);
+    wlmtk_window_t *dialog = _wlmtk_workspace_test_map_at(ws_ptr, fe[1], 0);
+    wlmtk_window_set_parent(dialog, app);
+    wlmtk_window_set_modal(dialog, true);
+
+    wlmtk_window_commit_fullscreen(app, true);
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_window_is_activated(dialog));
+    BS_TEST_VERIFY_EQ(
+        test_ptr, &ws_ptr->window_container,
+        wlmtk_window_element(app)->parent_container_ptr);
+    BS_TEST_VERIFY_EQ(
+        test_ptr, wlmtk_dlnode_from_element(wlmtk_window_element(dialog)),
+        ws_ptr->window_container.elements.head_ptr);
+
+    // Closed: Above all again.
+    wlmtk_workspace_unmap_window(ws_ptr, dialog);
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_window_is_activated(app));
+    BS_TEST_VERIFY_EQ(
+        test_ptr, &ws_ptr->fullscreen_container,
+        wlmtk_window_element(app)->parent_container_ptr);
+
+    // No longer fullscreen: Still below the window belonging to it.
+    wlmtk_window_set_modal(dialog, false);
+    wlmtk_workspace_map_window(ws_ptr, dialog);
+    wlmtk_workspace_activate_window(ws_ptr, app);
+    wlmtk_window_commit_fullscreen(app, false);
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_window_is_activated(app));
+    BS_TEST_VERIFY_EQ(
+        test_ptr, wlmtk_dlnode_from_window(dialog), ws_ptr->windows.head_ptr);
+    BS_TEST_VERIFY_EQ(
+        test_ptr, wlmtk_dlnode_from_element(wlmtk_window_element(dialog)),
+        ws_ptr->window_container.elements.head_ptr);
+    wlmtk_workspace_unmap_window(ws_ptr, dialog);
+
+    wlmtk_window_destroy(dialog);
+    wlmtk_workspace_unmap_window(ws_ptr, app);
+    wlmtk_window_destroy(app);
+    for (int i = 0; i < 2; ++i) wlmtk_element_destroy(&fe[i]->element);
     wlr_output_layout_remove(c_ptr->wlr_output_layout_ptr, &o1);
 }
 

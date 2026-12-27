@@ -108,6 +108,16 @@ struct _wlmtk_window_t {
     char                      *instance_ptr;
     /** A dialog: has a parent, is modal, or says it is one. */
     bool                      dialog;
+    /** The window this one belongs to. See @ref wlmtk_window_set_parent. */
+    wlmtk_window_t            *parent_ptr;
+    /** Its windows, by @ref wlmtk_window_t::transient_dlnode. Newest last. */
+    bs_dllist_t               transients;
+    /** Element of the parent's @ref wlmtk_window_t::transients. */
+    bs_dllist_node_t          transient_dlnode;
+    /** Blocks its parent while mapped. See @ref wlmtk_window_set_modal. */
+    bool                      modal;
+    /** The button press went to the window's dialog: The rest of it, too. */
+    bool                      blocked_press;
 
     /** Properties of the window. See @ref wlmtk_window_property_t. */
     uint32_t                  properties;
@@ -370,6 +380,13 @@ error:
 void wlmtk_window_destroy(wlmtk_window_t *window_ptr)
 {
     wlmtk_util_disconnect_listener(&window_ptr->pointer_enter_listener);
+    wlmtk_window_set_parent(window_ptr, NULL);
+    while (NULL != window_ptr->transients.head_ptr) {
+        wlmtk_window_set_parent(
+            BS_CONTAINER_OF(window_ptr->transients.head_ptr,
+                            wlmtk_window_t, transient_dlnode),
+            NULL);
+    }
     wlmtk_window_set_preferred_wlr_output(window_ptr, NULL);
     wlmtk_window_set_server_side_decorated(window_ptr, false);
     wlmtk_window_set_tabs(window_ptr, NULL);
@@ -769,6 +786,72 @@ void wlmtk_window_set_dialog(wlmtk_window_t *window_ptr, bool dialog)
 bool wlmtk_window_is_dialog(wlmtk_window_t *window_ptr)
 {
     return window_ptr->dialog;
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmtk_window_set_parent(
+    wlmtk_window_t *window_ptr,
+    wlmtk_window_t *parent_ptr)
+{
+    if (window_ptr->parent_ptr == parent_ptr) return;
+    // X11 clients can declare a cycle.
+    if (wlmtk_window_belongs_to(parent_ptr, window_ptr)) return;
+
+    if (NULL != window_ptr->parent_ptr) {
+        bs_dllist_remove(&window_ptr->parent_ptr->transients,
+                         &window_ptr->transient_dlnode);
+    }
+    window_ptr->parent_ptr = parent_ptr;
+    if (NULL != parent_ptr) {
+        bs_dllist_push_back(&parent_ptr->transients,
+                            &window_ptr->transient_dlnode);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+wlmtk_window_t *wlmtk_window_get_parent(wlmtk_window_t *window_ptr)
+{
+    return window_ptr->parent_ptr;
+}
+
+/* ------------------------------------------------------------------------- */
+bool wlmtk_window_belongs_to(
+    wlmtk_window_t *window_ptr,
+    wlmtk_window_t *ancestor_ptr)
+{
+    for (; NULL != window_ptr; window_ptr = window_ptr->parent_ptr) {
+        if (window_ptr == ancestor_ptr) return true;
+    }
+    return false;
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmtk_window_set_modal(wlmtk_window_t *window_ptr, bool modal)
+{
+    window_ptr->modal = modal;
+}
+
+/* ------------------------------------------------------------------------- */
+bool wlmtk_window_is_modal(wlmtk_window_t *window_ptr)
+{
+    return window_ptr->modal;
+}
+
+/* ------------------------------------------------------------------------- */
+wlmtk_window_t *wlmtk_window_get_blocker(wlmtk_window_t *window_ptr)
+{
+    for (bs_dllist_node_t *dlnode_ptr = window_ptr->transients.tail_ptr;
+         NULL != dlnode_ptr;
+         dlnode_ptr = dlnode_ptr->prev_ptr) {
+        wlmtk_window_t *transient_ptr = BS_CONTAINER_OF(
+            dlnode_ptr, wlmtk_window_t, transient_dlnode);
+        if (NULL == transient_ptr->workspace_ptr) continue;
+        wlmtk_window_t *blocker_ptr = wlmtk_window_get_blocker(transient_ptr);
+        if (transient_ptr->modal || blocker_ptr != transient_ptr) {
+            return blocker_ptr;
+        }
+    }
+    return window_ptr;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1388,12 +1471,23 @@ bool _wlmtk_window_element_pointer_button(
         return true;
     }
 
+    // A client takes no input in a window that waits for its modal dialog: A
+    // press on the content brings the dialog up, and is not sent. The frame
+    // and the window menu still work.
+    if (WLMTK_BUTTON_DOWN == button_event_ptr->type) {
+        window_ptr->blocked_press =
+            window_ptr != wlmtk_window_get_blocker(window_ptr) &&
+            NULL != window_ptr->content_element_ptr &&
+            window_ptr->content_element_ptr->pointer_inside;
+    }
+
     // We shouldn't receive buttons when not mapped.
     wlmtk_workspace_t *workspace_ptr = wlmtk_window_get_workspace(window_ptr);
     wlmtk_workspace_activate_window(workspace_ptr, window_ptr);
     if (!window_ptr->fullscreen) {
         wlmtk_workspace_raise_window(workspace_ptr, window_ptr);
     }
+    if (window_ptr->blocked_press) return true;
 
     return window_ptr->orig_super_element_vmt.pointer_button(
         element_ptr, button_event_ptr);
@@ -1856,6 +1950,8 @@ void _wlmtk_window_handle_pointer_enter(
     wlmtk_desktop_t *desktop_ptr = wlmtk_workspace_get_desktop(workspace_ptr);
     if (NULL == desktop_ptr ||
         !wlmtk_desktop_get_focus_follows_pointer(desktop_ptr)) return;
+    // Its dialog comes up on a click, not by moving over the window.
+    if (wlmtk_window_get_blocker(window_ptr) != window_ptr) return;
     wlmtk_workspace_activate_window(workspace_ptr, window_ptr);
 }
 

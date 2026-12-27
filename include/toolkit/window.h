@@ -415,6 +415,46 @@ void wlmtk_window_set_dialog(wlmtk_window_t *window_ptr, bool dialog);
 bool wlmtk_window_is_dialog(wlmtk_window_t *window_ptr);
 
 /**
+ * Sets the window that `window_ptr` belongs to, eg. the application's window
+ * for a dialog. The workspace keeps `window_ptr` above it.
+ *
+ * Ends when either of the windows is destroyed. A cycle is refused.
+ *
+ * @param window_ptr
+ * @param parent_ptr          NULL for none.
+ */
+void wlmtk_window_set_parent(
+    wlmtk_window_t *window_ptr,
+    wlmtk_window_t *parent_ptr);
+
+/** @return The window that `window_ptr` belongs to, or NULL. */
+wlmtk_window_t *wlmtk_window_get_parent(wlmtk_window_t *window_ptr);
+
+/** @return Whether `window_ptr` is `ancestor_ptr`, or belongs to it. */
+bool wlmtk_window_belongs_to(
+    wlmtk_window_t *window_ptr,
+    wlmtk_window_t *ancestor_ptr);
+
+/**
+ * Sets whether the window is modal: While it is mapped, its parent (and the
+ * windows that one belongs to) takes no input.
+ */
+void wlmtk_window_set_modal(wlmtk_window_t *window_ptr, bool modal);
+
+/** Returns whether the window is modal, see @ref wlmtk_window_set_modal. */
+bool wlmtk_window_is_modal(wlmtk_window_t *window_ptr);
+
+/**
+ * Returns the modal dialog that `window_ptr` waits for.
+ *
+ * With nested dialogs, the innermost one: It is not blocked itself. May be
+ * minimized, or on another workspace.
+ *
+ * @return `window_ptr` itself, if nothing blocks it.
+ */
+wlmtk_window_t *wlmtk_window_get_blocker(wlmtk_window_t *window_ptr);
+
+/**
  * Sets the window as activated, depending on the argument's value.
  *
  * An activated window will have keyboard focus and would have distinct

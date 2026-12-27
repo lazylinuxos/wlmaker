@@ -345,7 +345,12 @@ void wlmtk_workspace_set_release_button(
     wlmtk_workspace_t *workspace_ptr,
     uint32_t button);
 
-/** Acticates `window_ptr`. Will de-activate an earlier window. */
+/**
+ * Activates `window_ptr`. Will de-activate an earlier window.
+ *
+ * If it waits for a modal dialog (@ref wlmtk_window_get_blocker), the dialog
+ * is brought up and activated instead.
+ */
 void wlmtk_workspace_activate_window(
     wlmtk_workspace_t *workspace_ptr,
     wlmtk_window_t *window_ptr);
@@ -377,8 +382,9 @@ void wlmtk_workspace_activate_next_window(
     wlmtk_workspace_t *workspace_ptr);
 
 /**
- * Lowers `window_ptr`: Will show it below all other windows. It stays
- * activated, if it was. A fullscreen window is not lowered.
+ * Lowers `window_ptr`: Will show it below all other windows, but the one it
+ * belongs to. It stays activated, if it was. A fullscreen window is not
+ * lowered.
  */
 void wlmtk_workspace_lower_window(
     wlmtk_workspace_t *workspace_ptr,
@@ -394,8 +400,8 @@ void wlmtk_workspace_raise_lower_window(
     wlmtk_window_t *window_ptr);
 
 /**
- * Raises `window_ptr`: Will show it atop all other windows. A minimized
- * window is restored.
+ * Raises `window_ptr`: Will show it atop all other windows, but those that
+ * belong to it (@ref wlmtk_window_set_parent). A minimized window is restored.
  */
 void wlmtk_workspace_raise_window(
     wlmtk_workspace_t *workspace_ptr,
@@ -431,6 +437,17 @@ void wlmtk_workspace_map_window_with_hint(
     wlmtk_workspace_t *workspace_ptr,
     wlmtk_window_t *window_ptr,
     const wlmtk_window_placement_hint_t *hint_ptr);
+
+/**
+ * The workspace to map a window on that belongs to a mapped one: Next to that
+ * one, unless this would hide it and nothing waits for it.
+ *
+ * @param workspace_ptr       Where it goes otherwise.
+ * @param window_ptr          Its parent must be mapped.
+ */
+wlmtk_workspace_t *wlmtk_workspace_for_transient(
+    wlmtk_workspace_t *workspace_ptr,
+    wlmtk_window_t *window_ptr);
 
 /**
  * Minimizes `window_ptr`: Hides it, but keeps it on the workspace. If it was
