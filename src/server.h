@@ -47,6 +47,7 @@ typedef struct _wlmaker_server_t wlmaker_server_t;
 #include "cursor.h"  // IWYU pragma: keep
 #include "icon_manager.h"  // IWYU pragma: keep
 #include "idle.h"  // IWYU pragma: keep
+#include "dock_control.h"  // IWYU pragma: keep
 #include "input_observation.h"
 #include "layer_shell.h"  // IWYU pragma: keep
 #include "lock_mgr.h"  // IWYU pragma: keep
@@ -157,6 +158,8 @@ struct _wlmaker_server_t {
     struct wl_listener        deactivate_task_list_listener;
     /** Icon manager. */
     wlmaker_icon_manager_t    *icon_manager_ptr;
+    /** What is on the docks, for the programs that manage it. */
+    wlmaker_dock_control_t    *dock_control_ptr;
     /** Input observation. */
     wlmaker_input_observation_manager_t *input_observation_manager_ptr;
     /**

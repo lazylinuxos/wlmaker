@@ -421,6 +421,12 @@ wlmaker_server_t *wlmaker_server_create(
         return NULL;
     }
 
+    server_ptr->dock_control_ptr = wlmaker_dock_control_create(server_ptr);
+    if (NULL == server_ptr->dock_control_ptr) {
+        wlmaker_server_destroy(server_ptr);
+        return NULL;
+    }
+
     server_ptr->input_observation_manager_ptr =
         wlmaker_input_observation_manager_create(
             server_ptr->wl_display_ptr,
@@ -687,6 +693,11 @@ void wlmaker_server_destroy(wlmaker_server_t *server_ptr)
     if (NULL != server_ptr->xwl_ptr) {
         wlmaker_xwl_destroy(server_ptr->xwl_ptr);
         server_ptr->xwl_ptr = NULL;
+    }
+
+    if (NULL != server_ptr->dock_control_ptr) {
+        wlmaker_dock_control_destroy(server_ptr->dock_control_ptr);
+        server_ptr->dock_control_ptr = NULL;
     }
 
     if (NULL != server_ptr->input_observation_manager_ptr) {

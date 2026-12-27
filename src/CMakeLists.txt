@@ -56,6 +56,7 @@ set(public_header_files
   dialog.h
   dnd.h
   drawer.h
+  dock_control.h
   dock_fx.h
   app_keys.h
   appicons.h
@@ -100,6 +101,7 @@ target_sources(wlmaker_lib PRIVATE
   dialog.c
   dnd.c
   drawer.c
+  dock_control.c
   dock_fx.c
   app_keys.c
   appicons.c

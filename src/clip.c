@@ -1017,6 +1017,7 @@ bool wlmaker_clip_add_dockapp(
 {
     wlmaker_clip_t *clip_ptr = server_ptr->clip_ptr;
     if (NULL == clip_ptr) return false;
+    wlmaker_dock_control_changed(server_ptr->dock_control_ptr);
     // Started (again) by the user: No longer removed.
     if (NULL != name_ptr &&
         wlmaker_dockapps_is_removed(clip_ptr->dockapps_fname_ptr, name_ptr)) {
@@ -1076,6 +1077,7 @@ void wlmaker_clip_remove_dockapp(
 {
     wlmaker_dockapps_t *d_ptr = wlmaker_clip_dockapps_of(server_ptr, tile_ptr);
     if (NULL == d_ptr) return;
+    wlmaker_dock_control_changed(server_ptr->dock_control_ptr);
     wlmaker_dockapps_remove(d_ptr, tile_ptr);
     if (d_ptr == server_ptr->clip_ptr->dock_dockapps_ptr) {
         _wlmaker_clip_publish_dock_tiles(server_ptr->clip_ptr);
@@ -1204,6 +1206,7 @@ void wlmaker_clip_move_dockapp(
     wlmaker_dockapps_insert(to_ptr, tile_ptr, name_ptr, index);
     if (NULL != name_ptr) free(name_ptr);
     _wlmaker_clip_publish_dock_tiles(server_ptr->clip_ptr);
+    wlmaker_dock_control_changed(server_ptr->dock_control_ptr);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -4036,6 +4039,7 @@ void _wlmaker_clip_arrange(wlmaker_clip_t *clip_ptr)
     }
     _wlmaker_clip_publish_layout(clip_ptr);
     clip_ptr->arranging = false;
+    wlmaker_dock_control_changed(clip_ptr->server_ptr->dock_control_ptr);
 }
 
 /* ------------------------------------------------------------------------- */

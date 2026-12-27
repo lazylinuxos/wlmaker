@@ -76,6 +76,7 @@ struct _wlmaker_tile_drag_t {
     bool                      over_taken;
 };
 
+static void _wlmaker_tile_drag_set_origin(wlmaker_tile_drag_t *tile_drag_ptr);
 static bool _wlmaker_tile_drag_find_target(
     wlmaker_tile_drag_t *tile_drag_ptr,
     double x,
@@ -170,67 +171,17 @@ wlmaker_tile_drag_t *wlmaker_tile_drag_start(
         tile_drag_ptr->key_grab = true;
     }
 
-    // Where it was: Its slot in the column. A new launcher has none.
-    wlmaker_dock_column_t column;
-    size_t grid_launchers = 0;
-    const wlmaker_clip_grid_t *grid_ptr = wlmaker_clip_grid(
-        server_ptr, &grid_launchers);
-    size_t icon = _wlmaker_tile_drag_grid_icon(source_ptr, grid_launchers);
-    if (WLMAKER_COLUMN_CLIP == source_ptr->column && NULL != grid_ptr &&
-        icon < grid_ptr->n &&
-        wlmaker_clip_column_id(server_ptr, source_ptr->column, &column)) {
-        // From the Clip: Its cell on the grid.
-        tile_drag_ptr->origin = (wlmaker_tile_drag_target_t){
-            .column = source_ptr->column,
-            .index = source_ptr->index,
-            .grid = true,
-            .cell = grid_ptr->cells_ptr[icon] };
-        wlmaker_clip_cell_position(
-            column.place, column.x, column.y, column.pitch,
-            &tile_drag_ptr->origin.cell,
-            &tile_drag_ptr->origin.x, &tile_drag_ptr->origin.y);
-        tile_drag_ptr->has_origin = true;
-        tile_drag_ptr->target = tile_drag_ptr->origin;
-        tile_drag_ptr->has_target = true;
-        if (WLMAKER_TILE_DRAG_LAUNCHER == source_ptr->kind) {
-            struct wlr_buffer *empty_ptr = wlmaker_dock_tile_buffer(
-                &server_ptr->style_ptr->tile, NULL, NULL);
-            wlmaker_dock_fx_cover_show(
-                server_ptr->dock_fx_ptr, empty_ptr,
-                tile_drag_ptr->origin.x, tile_drag_ptr->origin.y);
-            if (NULL != empty_ptr) wlr_buffer_drop(empty_ptr);
-        }
-    } else if (WLMAKER_COLUMN_NONE != source_ptr->column &&
-        wlmaker_clip_column_id(server_ptr, source_ptr->column, &column)) {
-        size_t position = (WLMAKER_TILE_DRAG_DOCKAPP == source_ptr->kind) ?
-            wlmaker_dock_column_dockapp_position(&column, source_ptr->index) :
-            wlmaker_dock_column_launcher_position(&column, source_ptr->index);
-        size_t slot = 1 + position;
-        tile_drag_ptr->origin = (wlmaker_tile_drag_target_t){
-            .column = source_ptr->column,
-            .index = source_ptr->index,
-            .slot = slot,
-            .position = position };
-        _wlmaker_tile_drag_count_before(
-            &column, position, position,
-            &tile_drag_ptr->origin.launchers_before,
-            &tile_drag_ptr->origin.dockapps_before);
-        tile_drag_ptr->origin.x = _wlmaker_tile_drag_slot_position(
-            &column, slot, &tile_drag_ptr->origin.y);
-        tile_drag_ptr->has_origin = true;
-        tile_drag_ptr->target = tile_drag_ptr->origin;
-        tile_drag_ptr->has_target = true;
-
-        // A launcher is drawn by `wlmdock` (or the drawer): Cover it with an
-        // empty tile.
-        if (WLMAKER_TILE_DRAG_LAUNCHER == source_ptr->kind) {
-            struct wlr_buffer *empty_ptr = wlmaker_dock_tile_buffer(
-                &server_ptr->style_ptr->tile, NULL, NULL);
-            wlmaker_dock_fx_cover_show(
-                server_ptr->dock_fx_ptr, empty_ptr,
-                tile_drag_ptr->origin.x, tile_drag_ptr->origin.y);
-            if (NULL != empty_ptr) wlr_buffer_drop(empty_ptr);
-        }
+    _wlmaker_tile_drag_set_origin(tile_drag_ptr);
+    // A launcher is drawn by `wlmdock` (or the drawer): Cover it with an
+    // empty tile.
+    if (tile_drag_ptr->has_origin &&
+        WLMAKER_TILE_DRAG_LAUNCHER == source_ptr->kind) {
+        struct wlr_buffer *empty_ptr = wlmaker_dock_tile_buffer(
+            &server_ptr->style_ptr->tile, NULL, NULL);
+        wlmaker_dock_fx_cover_show(
+            server_ptr->dock_fx_ptr, empty_ptr,
+            tile_drag_ptr->origin.x, tile_drag_ptr->origin.y);
+        if (NULL != empty_ptr) wlr_buffer_drop(empty_ptr);
     }
     if (NULL != source_ptr->lift) {
         source_ptr->lift(source_ptr->lift_ud_ptr, true);
@@ -334,6 +285,56 @@ void wlmaker_tile_drag_cancel(wlmaker_tile_drag_t *tile_drag_ptr)
         tile_drag_ptr->source.lift(tile_drag_ptr->source.lift_ud_ptr, false);
     }
     _wlmaker_tile_drag_destroy(tile_drag_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+bool wlmaker_tile_drag_put(
+    wlmaker_server_t *server_ptr,
+    wlmtk_tile_t *tile_ptr,
+    int id,
+    const wlmaker_clip_cell_t *cell_ptr)
+{
+    wlmaker_dockapps_t *dockapps_ptr = wlmaker_clip_dockapps_of(
+        server_ptr, tile_ptr);
+    wlmaker_dock_column_t column;
+    if (NULL == dockapps_ptr ||
+        !wlmaker_clip_column_id(server_ptr, id, &column)) return false;
+    wlmaker_tile_drag_t tile_drag = {
+        .server_ptr = server_ptr,
+        .source = {
+            .kind = WLMAKER_TILE_DRAG_DOCKAPP,
+            .column = wlmaker_clip_dockapps_column_of(server_ptr, tile_ptr),
+            // Not into a drawer that is at that slot.
+            .drawer = true,
+            .index = wlmaker_dockapps_index(dockapps_ptr, tile_ptr),
+            .tile_ptr = tile_ptr,
+            .name_ptr = wlmaker_dockapps_name(dockapps_ptr, tile_ptr) },
+        .full_column = -1 };
+    _wlmaker_tile_drag_set_origin(&tile_drag);
+    int x, y;
+    wlmaker_clip_cell_position(column.place, column.x, column.y,
+                               column.pitch, cell_ptr, &x, &y);
+    wlmaker_tile_drag_target_t target = {};
+    if (!_wlmaker_tile_drag_try_column(
+            &tile_drag, id, id == tile_drag.source.column, x, y,
+            &target)) return false;
+    tile_drag.target = target;
+    _wlmaker_tile_drag_apply(&tile_drag);
+    return true;
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmaker_tile_drag_take_off(
+    wlmaker_server_t *server_ptr,
+    const wlmaker_tile_drag_source_t *source_ptr)
+{
+    wlmaker_tile_drag_t tile_drag = {
+        .server_ptr = server_ptr, .source = *source_ptr, .full_column = -1 };
+    _wlmaker_tile_drag_set_origin(&tile_drag);
+    _wlmaker_tile_drag_remove(
+        &tile_drag,
+        tile_drag.origin.x + source_ptr->grab_x,
+        tile_drag.origin.y + source_ptr->grab_y);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -455,6 +456,57 @@ bool wlmaker_tile_drag_snap(
 }
 
 /* == Local (static) methods =============================================== */
+
+/* ------------------------------------------------------------------------- */
+/**
+ * Sets where the tile is, from its source: Its cell on the Clip's grid, or
+ * its slot in the column. A new launcher has none.
+ */
+void _wlmaker_tile_drag_set_origin(wlmaker_tile_drag_t *tile_drag_ptr)
+{
+    wlmaker_server_t *server_ptr = tile_drag_ptr->server_ptr;
+    const wlmaker_tile_drag_source_t *source_ptr = &tile_drag_ptr->source;
+    wlmaker_dock_column_t column;
+    if (WLMAKER_COLUMN_NONE == source_ptr->column ||
+        !wlmaker_clip_column_id(server_ptr, source_ptr->column, &column)) {
+        return;
+    }
+    size_t grid_launchers = 0;
+    const wlmaker_clip_grid_t *grid_ptr = wlmaker_clip_grid(
+        server_ptr, &grid_launchers);
+    size_t icon = _wlmaker_tile_drag_grid_icon(source_ptr, grid_launchers);
+    if (WLMAKER_COLUMN_CLIP == source_ptr->column && NULL != grid_ptr &&
+        icon < grid_ptr->n) {
+        tile_drag_ptr->origin = (wlmaker_tile_drag_target_t){
+            .column = source_ptr->column,
+            .index = source_ptr->index,
+            .grid = true,
+            .cell = grid_ptr->cells_ptr[icon] };
+        wlmaker_clip_cell_position(
+            column.place, column.x, column.y, column.pitch,
+            &tile_drag_ptr->origin.cell,
+            &tile_drag_ptr->origin.x, &tile_drag_ptr->origin.y);
+    } else {
+        size_t position = (WLMAKER_TILE_DRAG_DOCKAPP == source_ptr->kind) ?
+            wlmaker_dock_column_dockapp_position(&column, source_ptr->index) :
+            wlmaker_dock_column_launcher_position(&column, source_ptr->index);
+        size_t slot = 1 + position;
+        tile_drag_ptr->origin = (wlmaker_tile_drag_target_t){
+            .column = source_ptr->column,
+            .index = source_ptr->index,
+            .slot = slot,
+            .position = position };
+        _wlmaker_tile_drag_count_before(
+            &column, position, position,
+            &tile_drag_ptr->origin.launchers_before,
+            &tile_drag_ptr->origin.dockapps_before);
+        tile_drag_ptr->origin.x = _wlmaker_tile_drag_slot_position(
+            &column, slot, &tile_drag_ptr->origin.y);
+    }
+    tile_drag_ptr->has_origin = true;
+    tile_drag_ptr->target = tile_drag_ptr->origin;
+    tile_drag_ptr->has_target = true;
+}
 
 /* ------------------------------------------------------------------------- */
 /** @return The x position of `slot`, and its y position in `y_ptr`. */

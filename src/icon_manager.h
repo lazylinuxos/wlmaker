@@ -81,6 +81,16 @@ bool wlmaker_icon_manager_adopt_layer_surface(
     wlmaker_icon_manager_t *icon_manager_ptr,
     struct wlr_layer_surface_v1 *wlr_layer_surface_v1_ptr);
 
+/** @return The process of the dock-app of `tile_ptr`, or 0 if unknown. */
+pid_t wlmaker_icon_manager_dockapp_pid(wlmtk_tile_t *tile_ptr);
+
+/**
+ * Takes the dock-app of `tile_ptr` off the docks, as when dropped off them:
+ * It ends, and is remembered as removed.
+ * @return false if it is not on the docks.
+ */
+bool wlmaker_icon_manager_take_off_docks(wlmtk_tile_t *tile_ptr);
+
 struct wlr_xwayland_surface;
 
 /**

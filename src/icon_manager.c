@@ -1078,20 +1078,24 @@ static struct wlr_buffer *_wlmaker_toplevel_icon_snapshot(
 }
 
 /* ------------------------------------------------------------------------- */
-/** Starts dragging the dock-app's tile on or off the docks. */
-static void _wlmaker_toplevel_icon_start_drag(
+/**
+ * Describes the dock-app's tile, for dragging it on or off the docks.
+ *
+ * @return false if it is not on the docks. Else, drop the `image_ptr` with
+ *     wlr_buffer_drop.
+ */
+static bool _wlmaker_toplevel_icon_drag_source(
     wlmaker_toplevel_icon_t *toplevel_icon_ptr,
-    double x,
-    double y)
+    wlmaker_tile_drag_source_t *source_ptr)
 {
     wlmaker_server_t *server_ptr = toplevel_icon_ptr->icon_manager_ptr->server_ptr;
     wlmtk_tile_t *tile_ptr = &toplevel_icon_ptr->super_tile;
     wlmaker_dockapps_t *d_ptr = wlmaker_clip_dockapps_of(server_ptr, tile_ptr);
-    if (NULL == d_ptr) return;
+    if (NULL == d_ptr) return false;
     struct wlr_buffer *image_ptr = _wlmaker_toplevel_icon_snapshot(
         toplevel_icon_ptr);
-    if (NULL == image_ptr) return;
-    wlmaker_tile_drag_source_t source = {
+    if (NULL == image_ptr) return false;
+    *source_ptr = (wlmaker_tile_drag_source_t){
         .kind = WLMAKER_TILE_DRAG_DOCKAPP,
         .column = wlmaker_clip_dockapps_column_of(server_ptr, tile_ptr),
         .index = wlmaker_dockapps_index(d_ptr, tile_ptr),
@@ -1099,14 +1103,50 @@ static void _wlmaker_toplevel_icon_start_drag(
         .pid = _wlmaker_toplevel_icon_pid(toplevel_icon_ptr),
         .name_ptr = wlmaker_dockapps_name(d_ptr, tile_ptr),
         .image_ptr = image_ptr,
-        .grab_x = toplevel_icon_ptr->drag_start_x,
-        .grab_y = toplevel_icon_ptr->drag_start_y,
         .running = true,
         .lift = _wlmaker_toplevel_icon_lift,
         .lift_ud_ptr = toplevel_icon_ptr };
+    return true;
+}
+
+/* ------------------------------------------------------------------------- */
+/** Starts dragging the dock-app's tile on or off the docks. */
+static void _wlmaker_toplevel_icon_start_drag(
+    wlmaker_toplevel_icon_t *toplevel_icon_ptr,
+    double x,
+    double y)
+{
+    wlmaker_tile_drag_source_t source;
+    if (!_wlmaker_toplevel_icon_drag_source(toplevel_icon_ptr, &source)) {
+        return;
+    }
+    source.grab_x = toplevel_icon_ptr->drag_start_x;
+    source.grab_y = toplevel_icon_ptr->drag_start_y;
     toplevel_icon_ptr->tile_drag_ptr = wlmaker_tile_drag_start(
-        server_ptr, &source, x, y);
-    wlr_buffer_drop(image_ptr);
+        toplevel_icon_ptr->icon_manager_ptr->server_ptr, &source, x, y);
+    wlr_buffer_drop(source.image_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+pid_t wlmaker_icon_manager_dockapp_pid(wlmtk_tile_t *tile_ptr)
+{
+    return _wlmaker_toplevel_icon_pid(BS_CONTAINER_OF(
+        tile_ptr, wlmaker_toplevel_icon_t, super_tile));
+}
+
+/* ------------------------------------------------------------------------- */
+bool wlmaker_icon_manager_take_off_docks(wlmtk_tile_t *tile_ptr)
+{
+    wlmaker_toplevel_icon_t *toplevel_icon_ptr = BS_CONTAINER_OF(
+        tile_ptr, wlmaker_toplevel_icon_t, super_tile);
+    wlmaker_tile_drag_source_t source;
+    if (!_wlmaker_toplevel_icon_drag_source(toplevel_icon_ptr, &source)) {
+        return false;
+    }
+    wlmaker_tile_drag_take_off(
+        toplevel_icon_ptr->icon_manager_ptr->server_ptr, &source);
+    wlr_buffer_drop(source.image_ptr);
+    return true;
 }
 
 /* ------------------------------------------------------------------------- */

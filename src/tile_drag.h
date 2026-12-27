@@ -187,6 +187,23 @@ void wlmaker_tile_drag_drop(
  */
 void wlmaker_tile_drag_cancel(wlmaker_tile_drag_t *tile_drag_ptr);
 
+/**
+ * Moves the dock-app of `tile_ptr` to `cell_ptr` of column `column`, as
+ * dropping it there: The icons there make room. The Dock has lane 0 only.
+ *
+ * @return false if it does not attach there: No room, or away from the icons.
+ */
+bool wlmaker_tile_drag_put(
+    wlmaker_server_t *server_ptr,
+    wlmtk_tile_t *tile_ptr,
+    int column,
+    const wlmaker_clip_cell_t *cell_ptr);
+
+/** Removes what `source_ptr` describes, as dropping it off the docks. */
+void wlmaker_tile_drag_take_off(
+    wlmaker_server_t *server_ptr,
+    const wlmaker_tile_drag_source_t *source_ptr);
+
 /** The dock-app's tile is going away: Forgets it, if dragged. */
 void wlmaker_tile_drag_forget_tile(
     wlmaker_server_t *server_ptr,

@@ -32,6 +32,12 @@ waylandprotocol_add(
 
 waylandprotocol_add(
   wlmaker_protocols
+  BASE_NAME wlmaker-dock-control-unstable-v1
+  PROTOCOL_FILE "wlmaker-dock-control-unstable-v1.xml"
+  SIDE server)
+
+waylandprotocol_add(
+  wlmaker_protocols
   BASE_NAME ext-input-observation-v1
   PROTOCOL_FILE "ext-input-observation-v1.xml"
   SIDE server)
