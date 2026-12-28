@@ -505,6 +505,9 @@ bool _wlmtk_dock_positioning(
     // the layer shell's exclusive zone of -1.
     if (dock_ptr->dock_positioning.overlay) {
         panel_positioning_ptr->exclusive_zone = -1;
+    } else {
+        panel_positioning_ptr->exclusive_zone +=
+            dock_ptr->dock_positioning.reserve;
     }
     return true;
 }
@@ -534,6 +537,7 @@ static void test_create_destroy(bs_test_t *test_ptr);
 static void test_move_tile(bs_test_t *test_ptr);
 static void test_set_positioning(bs_test_t *test_ptr);
 static void test_edge_offset(bs_test_t *test_ptr);
+static void test_reserve(bs_test_t *test_ptr);
 
 /** Test cases */
 static const bs_test_case_t _wlmtk_dock_test_cases[] = {
@@ -541,6 +545,7 @@ static const bs_test_case_t _wlmtk_dock_test_cases[] = {
     { 1, "move_tile", test_move_tile },
     { 1, "set_positioning", test_set_positioning },
     { 1, "edge_offset", test_edge_offset },
+    { 1, "reserve", test_reserve },
     BS_TEST_CASE_SENTINEL()
 };
 
@@ -701,6 +706,28 @@ void test_edge_offset(bs_test_t *test_ptr)
     BS_TEST_VERIFY_EQ(test_ptr, 65, p.margin_right);
     BS_TEST_VERIFY_EQ(test_ptr, 130, p.margin_top);
     BS_TEST_VERIFY_EQ(test_ptr, -1, p.exclusive_zone);
+    wlmtk_dock_destroy(dock_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+/** Tests the room kept beyond the dock's depth. */
+void test_reserve(bs_test_t *test_ptr)
+{
+    wlmtk_dock_positioning_t pos = {
+        .edge = WLR_EDGE_LEFT, .anchor = WLR_EDGE_TOP };
+    struct wlmtk_dock_style style = {};
+    wlmtk_dock_t *dock_ptr = wlmtk_dock_create(&pos, &style);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, dock_ptr);
+    wlmtk_panel_positioning_t p = {};
+    BS_TEST_VERIFY_TRUE(test_ptr, _wlmtk_dock_positioning(dock_ptr, &p));
+    int zone = p.exclusive_zone;
+    BS_TEST_VERIFY_TRUE(test_ptr, 0 < zone);
+
+    pos.reserve = 65;
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_dock_set_positioning(dock_ptr, &pos));
+    p = (wlmtk_panel_positioning_t){};
+    BS_TEST_VERIFY_TRUE(test_ptr, _wlmtk_dock_positioning(dock_ptr, &p));
+    BS_TEST_VERIFY_EQ(test_ptr, zone + 65, p.exclusive_zone);
     wlmtk_dock_destroy(dock_ptr);
 }
 

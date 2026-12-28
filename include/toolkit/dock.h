@@ -60,6 +60,11 @@ typedef struct {
      * Eg. for placing launchers adjacent to the Clip. Optional.
      */
     bool                      overlay;
+    /**
+     * Room to keep windows off beyond the dock's own depth, in pixels.
+     * Optional, defaults to 0. Without effect for an overlay.
+     */
+    int                       reserve;
 } wlmtk_dock_positioning_t;
 
 /** Styling information for the dock. */
