@@ -567,6 +567,18 @@ bool wlmtk_window_is_size_given(const wlmtk_window_t *window_ptr)
 }
 
 /* ------------------------------------------------------------------------- */
+bool wlmtk_window_covers_output(
+    wlmtk_window_t *window_ptr,
+    const struct wlr_box *output_box_ptr)
+{
+    struct wlr_box box = wlmtk_window_get_bounding_box(window_ptr);
+    return !window_ptr->server_side_decorated &&
+        !wlr_box_empty(output_box_ptr) &&
+        box.width >= output_box_ptr->width &&
+        box.height >= output_box_ptr->height;
+}
+
+/* ------------------------------------------------------------------------- */
 /** Along one axis of @ref wlmtk_window_fit. */
 static void _wlmtk_window_fit_axis(
     int *pos_ptr, int *size_ptr, int min_size,
@@ -592,11 +604,10 @@ void wlmtk_window_fit(
         wlr_box_empty(to_ptr)) return;
 
     struct wlr_box box = wlmtk_window_get_bounding_box(window_ptr);
-    if (!window_ptr->server_side_decorated &&
-        NULL != window_ptr->workspace_ptr) {
+    if (NULL != window_ptr->workspace_ptr) {
         struct wlr_box extents = wlmtk_workspace_get_fullscreen_extents(
             window_ptr->workspace_ptr, wlmtk_window_get_wlr_output(window_ptr));
-        if (box.width >= extents.width && box.height >= extents.height) return;
+        if (wlmtk_window_covers_output(window_ptr, &extents)) return;
     }
 
     int min_width, min_height;

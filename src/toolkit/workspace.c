@@ -1848,8 +1848,17 @@ void _wlmtk_workspace_place_window(wlmtk_workspace_t *workspace_ptr,
         wbox = _wlmtk_workspace_place_smart(workspace_ptr, &usable, wbox);
     }
 
-    // Keep it within the usable area. If larger, align at the top-left.
-    if (NULL == hint_ptr || !hint_ptr->has_position || !hint_ptr->exact) {
+    // Keep it within the usable area. If larger, align at the top-left. A game
+    // of the size of the output goes to the output's corner.
+    bool exact = NULL != hint_ptr && hint_ptr->has_position && hint_ptr->exact;
+    struct wlr_box output_box = wlmtk_workspace_get_fullscreen_extents(
+        workspace_ptr, wlr_output_ptr);
+    bool covers = wlmtk_window_covers_output(window_ptr, &output_box) &&
+        wbox.width == output_box.width && wbox.height == output_box.height;
+    if (covers && !exact) {
+        wbox.x = output_box.x;
+        wbox.y = output_box.y;
+    } else if (!exact) {
         wbox.x = BS_MAX(usable.x, BS_MIN(wbox.x, usable.x + usable.width - wbox.width));
         wbox.y = BS_MAX(usable.y, BS_MIN(wbox.y, usable.y + usable.height - wbox.height));
     }
@@ -1857,7 +1866,7 @@ void _wlmtk_workspace_place_window(wlmtk_workspace_t *workspace_ptr,
     wlmtk_element_set_position(
         wlmtk_window_element(window_ptr), wbox.x - dx, wbox.y - dy);
     wlmtk_window_position_changed(window_ptr);
-    if (NULL == hint_ptr || !hint_ptr->has_position || !hint_ptr->exact) {
+    if (!covers && !exact) {
         wlmtk_window_fit(window_ptr, &wbox, &wbox, &usable);
     }
 }
@@ -3866,6 +3875,27 @@ void test_fit(bs_test_t *test_ptr)
     BS_TEST_VERIFY_EQ(test_ptr, 0, t.request.calls);
     WLMTK_TEST_VERIFY_WLRBOX_EQ(
         test_ptr, 0, 0, 1000, 600, wlmtk_window_get_bounding_box(w));
+
+    // Also one that has that size when it opens, with a panel at the left.
+    struct wlr_box area = { .x = 64, .width = 936, .height = 600 };
+    wlmtk_workspace_set_maximize_extents(ws_ptr, &t.output, &area);
+    wlmtk_fake_element_t *fe_ptr = wlmtk_fake_element_create();
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, fe_ptr);
+    wlmtk_fake_element_set_dimensions(fe_ptr, 1000, 600);
+    wlmtk_window_t *game = wlmtk_test_window_create(&fe_ptr->element);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, game);
+    wlmtk_window_commit_size(game, 1000, 600);
+    wlmtk_util_test_wlr_box_listener_t request = {};
+    wlmtk_util_connect_test_wlr_box_listener(
+        &wlmtk_window_events(game)->request_size, &request);
+    wlmtk_workspace_map_window(ws_ptr, game);
+    BS_TEST_VERIFY_EQ(test_ptr, 0, request.calls);
+    WLMTK_TEST_VERIFY_WLRBOX_EQ(
+        test_ptr, 0, 0, 1000, 600, wlmtk_window_get_bounding_box(game));
+    wlmtk_util_disconnect_listener(&request.listener);
+    wlmtk_workspace_unmap_window(ws_ptr, game);
+    wlmtk_window_destroy(game);
+    wlmtk_element_destroy(&fe_ptr->element);
 
     test_fit_teardown(&t);
 }
