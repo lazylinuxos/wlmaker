@@ -24,6 +24,8 @@
 #ifndef __WLMAKER_DOCK_CONTROL_H__
 #define __WLMAKER_DOCK_CONTROL_H__
 
+#include <stdbool.h>
+
 /** Forward definition: Handle. */
 typedef struct _wlmaker_dock_control_t wlmaker_dock_control_t;
 
@@ -47,6 +49,17 @@ void wlmaker_dock_control_destroy(wlmaker_dock_control_t *dock_control_ptr);
  * @param dock_control_ptr    May be NULL.
  */
 void wlmaker_dock_control_changed(wlmaker_dock_control_t *dock_control_ptr);
+
+/**
+ * @return Whether a program asked for a slot for `name_ptr`, which has not
+ *     started yet.
+ *
+ * @param dock_control_ptr    May be NULL.
+ * @param name_ptr
+ */
+bool wlmaker_dock_control_waits_for(
+    wlmaker_dock_control_t *dock_control_ptr,
+    const char *name_ptr);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -133,7 +133,7 @@ wlmaker_dock_control_t *wlmaker_dock_control_create(
     dock_control_ptr->wl_global_ptr = wl_global_create(
         server_ptr->wl_display_ptr,
         &zwlmaker_dock_control_v1_interface,
-        1,
+        2,
         dock_control_ptr,
         _wlmaker_dock_control_bind);
     if (NULL == dock_control_ptr->wl_global_ptr) {
@@ -183,6 +183,15 @@ void wlmaker_dock_control_changed(wlmaker_dock_control_t *dock_control_ptr)
             dock_control_ptr->server_ptr->wl_display_ptr),
         _wlmaker_dock_control_handle_idle,
         dock_control_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+bool wlmaker_dock_control_waits_for(
+    wlmaker_dock_control_t *dock_control_ptr,
+    const char *name_ptr)
+{
+    return NULL != dock_control_ptr && NULL !=
+        _wlmaker_dock_control_find_waiting(dock_control_ptr, name_ptr);
 }
 
 /* == Local (static) methods =============================================== */

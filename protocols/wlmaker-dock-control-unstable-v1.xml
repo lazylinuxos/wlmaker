@@ -16,7 +16,7 @@
     limitations under the License.
   </copyright>
 
-  <interface name="zwlmaker_dock_control_v1" version="1">
+  <interface name="zwlmaker_dock_control_v1" version="2">
     <description summary="What is on the Dock and the Clip, and placing it">
       For programs that manage dock-apps. The compositor sends what is on the
       Dock, the Clip and the drawers when the object is created, and again
@@ -24,6 +24,10 @@
       icon, then done.
 
       Each request but destroy is answered by one result event, in order.
+
+      Since version 2, a dock-app that runs more than once has a name for each
+      copy: "name", then "name:2", "name:3" and so on. A copy that starts takes
+      the name that a put request waits for.
     </description>
 
     <enum name="place">

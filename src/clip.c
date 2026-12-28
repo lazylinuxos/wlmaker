@@ -62,6 +62,9 @@
 
 /* == Declarations ========================================================= */
 
+/** Copies of a dock-app looked for by name: More than a Dock holds. */
+#define _WLMAKER_CLIP_MAX_COPIES 32
+
 /**
  * A lane of the Clip's grid beyond its column: A dock along the edge, at a
  * distance from it, holding the dock-apps of that lane and empty tiles
@@ -1010,14 +1013,90 @@ static bool _wlmaker_clip_name_after(
 }
 
 /* ------------------------------------------------------------------------- */
-bool wlmaker_clip_add_dockapp(
+/** @return Whether a dock-app with that name is on the docks. */
+static bool _wlmaker_clip_has_dockapp(
+    wlmaker_server_t *server_ptr, const char *name_ptr)
+{
+    for (int id = 0; id < wlmaker_clip_columns(server_ptr); ++id) {
+        wlmaker_dockapps_t *d_ptr = wlmaker_clip_dockapps_id(server_ptr, id);
+        for (size_t i = 0;
+             NULL != d_ptr && i < wlmaker_dockapps_size(d_ptr);
+             ++i) {
+            const char *n_ptr = wlmaker_dockapps_name(
+                d_ptr, wlmaker_dockapps_tile_at(d_ptr, i));
+            if (NULL != n_ptr && 0 == strcmp(n_ptr, name_ptr)) return true;
+        }
+    }
+    return false;
+}
+
+/* ------------------------------------------------------------------------- */
+/** @return Whether that name has a place from before, and was not removed. */
+static bool _wlmaker_clip_keeps_dockapp(
+    wlmaker_server_t *server_ptr, const char *name_ptr)
+{
+    for (int id = 0; id < wlmaker_clip_columns(server_ptr); ++id) {
+        wlmaker_dockapps_t *d_ptr = wlmaker_clip_dockapps_id(server_ptr, id);
+        if (NULL != d_ptr && wlmaker_dockapps_has_name(d_ptr, name_ptr)) {
+            return !wlmaker_dockapps_is_removed(
+                server_ptr->clip_ptr->dockapps_fname_ptr, name_ptr);
+        }
+    }
+    return false;
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * Names the tile of a dock-app that may run more than once: "name", then
+ * "name:2", "name:3" and so on, so that each has a place of its own.
+ *
+ * Of the names not in use, takes the first one that a program asked a slot
+ * for. Else, the first one that was there before; else, the first one.
+ *
+ * @return The name, to be freed; or NULL on error.
+ */
+static char *_wlmaker_clip_name_dockapp(
+    wlmaker_server_t *server_ptr, const char *name_ptr)
+{
+    char *free_ptr = NULL, *kept_ptr = NULL;
+    for (int i = 1;
+         i <= _WLMAKER_CLIP_MAX_COPIES || (NULL == free_ptr && NULL == kept_ptr);
+         ++i) {
+        char *n_ptr = 1 == i ? logged_strdup(name_ptr) :
+            bs_strdupf("%s:%d", name_ptr, i);
+        if (NULL == n_ptr) break;
+        if (!_wlmaker_clip_has_dockapp(server_ptr, n_ptr)) {
+            if (wlmaker_dock_control_waits_for(
+                    server_ptr->dock_control_ptr, n_ptr)) {
+                free(free_ptr);
+                free(kept_ptr);
+                return n_ptr;
+            }
+            if (NULL == kept_ptr &&
+                _wlmaker_clip_keeps_dockapp(server_ptr, n_ptr)) {
+                kept_ptr = n_ptr;
+                continue;
+            }
+            if (NULL == free_ptr) {
+                free_ptr = n_ptr;
+                continue;
+            }
+        }
+        free(n_ptr);
+    }
+    if (NULL == kept_ptr) return free_ptr;
+    free(free_ptr);
+    return kept_ptr;
+}
+
+/* ------------------------------------------------------------------------- */
+/** Places the dock-app's tile where that name was before, or at the end. */
+static bool _wlmaker_clip_place_dockapp(
     wlmaker_server_t *server_ptr,
     wlmtk_tile_t *tile_ptr,
     const char *name_ptr)
 {
     wlmaker_clip_t *clip_ptr = server_ptr->clip_ptr;
-    if (NULL == clip_ptr) return false;
-    wlmaker_dock_control_changed(server_ptr->dock_control_ptr);
     // Started (again) by the user: No longer removed.
     if (NULL != name_ptr &&
         wlmaker_dockapps_is_removed(clip_ptr->dockapps_fname_ptr, name_ptr)) {
@@ -1068,6 +1147,21 @@ bool wlmaker_clip_add_dockapp(
         return rv;
     }
     return wlmaker_dockapps_add(clip_ptr->dockapps_ptr, tile_ptr, name_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+bool wlmaker_clip_add_dockapp(
+    wlmaker_server_t *server_ptr,
+    wlmtk_tile_t *tile_ptr,
+    const char *name_ptr)
+{
+    if (NULL == server_ptr->clip_ptr) return false;
+    char *own_name_ptr = NULL != name_ptr ?
+        _wlmaker_clip_name_dockapp(server_ptr, name_ptr) : NULL;
+    bool rv = _wlmaker_clip_place_dockapp(server_ptr, tile_ptr, own_name_ptr);
+    if (NULL != own_name_ptr) free(own_name_ptr);
+    wlmaker_dock_control_changed(server_ptr->dock_control_ptr);
+    return rv;
 }
 
 /* ------------------------------------------------------------------------- */
