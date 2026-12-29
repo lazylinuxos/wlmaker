@@ -168,6 +168,11 @@ bool wlmaker_dockapps_has_name(
     wlmaker_dockapps_t *dockapps_ptr,
     const char *name_ptr);
 
+/** @return Whether `name_ptr` is in the order, or has a cell stored. */
+bool wlmaker_dockapps_has_place(
+    wlmaker_dockapps_t *dockapps_ptr,
+    const char *name_ptr);
+
 /** @return Number of placed dock-apps. */
 size_t wlmaker_dockapps_size(wlmaker_dockapps_t *dockapps_ptr);
 

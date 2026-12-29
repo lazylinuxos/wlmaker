@@ -1042,7 +1042,7 @@ static bool _wlmaker_clip_keeps_dockapp(
 {
     for (int id = 0; id < wlmaker_clip_columns(server_ptr); ++id) {
         wlmaker_dockapps_t *d_ptr = wlmaker_clip_dockapps_id(server_ptr, id);
-        if (NULL != d_ptr && wlmaker_dockapps_has_name(d_ptr, name_ptr)) {
+        if (NULL != d_ptr && wlmaker_dockapps_has_place(d_ptr, name_ptr)) {
             return !wlmaker_dockapps_is_removed(
                 server_ptr->clip_ptr->dockapps_fname_ptr, name_ptr);
         }

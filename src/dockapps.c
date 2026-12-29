@@ -420,6 +420,17 @@ bool wlmaker_dockapps_has_name(
 }
 
 /* ------------------------------------------------------------------------- */
+bool wlmaker_dockapps_has_place(
+    wlmaker_dockapps_t *dockapps_ptr,
+    const char *name_ptr)
+{
+    return wlmaker_dockapps_has_name(dockapps_ptr, name_ptr) ||
+        (NULL != name_ptr && NULL != dockapps_ptr->cells_dict_ptr &&
+         NULL != bspl_dict_get_string_value(
+             dockapps_ptr->cells_dict_ptr, name_ptr));
+}
+
+/* ------------------------------------------------------------------------- */
 size_t wlmaker_dockapps_size(wlmaker_dockapps_t *dockapps_ptr)
 {
     return bs_dllist_size(&dockapps_ptr->placed);
@@ -1606,6 +1617,9 @@ void test_cells(bs_test_t *test_ptr)
         dock_ptr, NULL, fname_ptr);
     BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, d2);
     wlmaker_dockapps_set_host(d2, &host);
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmaker_dockapps_has_name(d2, "gone"));
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmaker_dockapps_has_place(d2, "gone"));
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmaker_dockapps_has_place(d2, "other"));
     BS_TEST_VERIFY_TRUE(test_ptr, wlmaker_dockapps_add(d2, &t[2], "gone"));
     BS_TEST_VERIFY_TRUE(test_ptr, wlmaker_dockapps_cell(d2, &t[2], &c));
     BS_TEST_VERIFY_EQ(test_ptr, 4, c.slot);
