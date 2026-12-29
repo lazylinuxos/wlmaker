@@ -110,6 +110,8 @@ struct _wlmtk_panel_t {
     wlmtk_panel_positioning_t positioning;
     /** Whether the panel is part of a dock. See @ref wlmtk_panel_set_docked. */
     bool                      docked;
+    /** Whether the panel covers others. See @ref wlmtk_panel_set_covering. */
+    bool                      covering;
     /** Horizontal offset. See @ref wlmtk_panel_set_drag_offset. */
     int                       drag_x;
     /** Vertical offset. See @ref wlmtk_panel_set_drag_offset. */
@@ -213,7 +215,8 @@ void wlmtk_panel_commit(
  *
  * @param panel_ptr
  *
- * @return true if the panel spans a full edge, exclusively.
+ * @return true if the panel spans a full edge, exclusively. Not if it covers
+ *     the other panels, see @ref wlmtk_panel_set_covering.
  */
 bool wlmtk_panel_spans_full_edge(const wlmtk_panel_t *panel_ptr);
 
@@ -228,6 +231,19 @@ bool wlmtk_panel_spans_full_edge(const wlmtk_panel_t *panel_ptr);
  * @param docked
  */
 void wlmtk_panel_set_docked(wlmtk_panel_t *panel_ptr, bool docked);
+
+/**
+ * Has the panel cover the panels and docks at its edge (eg. an on-screen
+ * keyboard), as Window Maker does for one that is at the edge of the screen:
+ * It is placed within the full output, and its exclusive zone counts from
+ * there, not added to that of the panels it covers. These stay where they are.
+ *
+ * Takes effect when the panel's layer is configured next.
+ *
+ * @param panel_ptr
+ * @param covering
+ */
+void wlmtk_panel_set_covering(wlmtk_panel_t *panel_ptr, bool covering);
 
 /**
  * Shows the panel at an offset from its position, eg. while being dragged.

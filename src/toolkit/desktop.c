@@ -860,6 +860,13 @@ void _wlmtk_desktop_element_layout(wlmtk_element_t *element_ptr)
         struct wlr_box dock_area;
         for (int pass = 0; pass < 2; ++pass) {
             dock_area = usable_area;
+            for (int i = 0; 1 == pass && i < WLMTK_DESKTOP_LAYER_OVERLAY + 1;
+                 ++i) {
+                wlmtk_layer_reconfigure_output_covering(
+                    desktop_ptr->layer_ptrs[i],
+                    wlr_output_layout_output_ptr->output,
+                    &usable_area);
+            }
             for (int i = 0; i < WLMTK_DESKTOP_LAYER_OVERLAY + 1; ++i) {
                 wlmtk_layer_reconfigure_output_pass(
                     desktop_ptr->layer_ptrs[i],

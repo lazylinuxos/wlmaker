@@ -244,6 +244,8 @@ static const double _wlmaker_layer_panel_drag_threshold = 8;
 static const char *_wlmaker_layer_panel_dock_namespace = "wlmdock";
 /** Namespace of the Clip's launchers, as used by `wlmdock --clip`. */
 static const char *_wlmaker_layer_panel_clip_namespace = "wlmdock-clip";
+/** Namespace of the Big WM Virtual Keyboard. */
+static const char *_wlmaker_layer_panel_keyboard_namespace = "big-keyboard";
 
 /* == Exported methods ===================================================== */
 
@@ -414,6 +416,11 @@ wlmaker_layer_panel_t *_wlmaker_layer_panel_create_from_surface(
         NULL != wlr_layer_surface_v1_ptr->namespace &&
         0 == strcmp(wlr_layer_surface_v1_ptr->namespace,
                     WLMAKER_APPICONS_NAMESPACE);
+    wlmtk_panel_set_covering(
+        &layer_panel_ptr->super_panel,
+        NULL != wlr_layer_surface_v1_ptr->namespace &&
+        0 == strcmp(wlr_layer_surface_v1_ptr->namespace,
+                    _wlmaker_layer_panel_keyboard_namespace));
     if (layer_panel_ptr->is_dock) {
         server_ptr->dock_layer_panel_ptr = layer_panel_ptr;
     }

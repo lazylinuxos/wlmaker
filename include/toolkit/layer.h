@@ -117,6 +117,20 @@ void wlmtk_layer_reconfigure_output_pass(
     const struct wlr_box *dock_area_ptr);
 
 /**
+ * Configures the panels that cover the others, between the two passes of
+ * @ref wlmtk_layer_reconfigure_output_pass: The docks do not avoid them, the
+ * other panels do. See @ref wlmtk_panel_set_covering.
+ *
+ * @param layer_ptr
+ * @param wlr_output_ptr
+ * @param usable_area_ptr     Updated.
+ */
+void wlmtk_layer_reconfigure_output_covering(
+    wlmtk_layer_t *layer_ptr,
+    struct wlr_output *wlr_output_ptr,
+    struct wlr_box *usable_area_ptr);
+
+/**
  * Subtracts the exclusive zones of this layer's visible panels that span a
  * full edge. Does not configure any.
  *

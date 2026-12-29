@@ -163,6 +163,12 @@ void wlmtk_panel_set_docked(wlmtk_panel_t *panel_ptr, bool docked)
 }
 
 /* ------------------------------------------------------------------------- */
+void wlmtk_panel_set_covering(wlmtk_panel_t *panel_ptr, bool covering)
+{
+    panel_ptr->covering = covering;
+}
+
+/* ------------------------------------------------------------------------- */
 void wlmtk_panel_set_drag_offset(wlmtk_panel_t *panel_ptr, int x, int y)
 {
     int dx = x - panel_ptr->drag_x;
@@ -180,7 +186,8 @@ void wlmtk_panel_set_drag_offset(wlmtk_panel_t *panel_ptr, int x, int y)
 /* ------------------------------------------------------------------------- */
 bool wlmtk_panel_spans_full_edge(const wlmtk_panel_t *panel_ptr)
 {
-    if (0 >= panel_ptr->positioning.exclusive_zone) return false;
+    if (panel_ptr->covering ||
+        0 >= panel_ptr->positioning.exclusive_zone) return false;
     const uint32_t a = panel_ptr->positioning.anchor;
     const uint32_t h = WLR_EDGE_LEFT | WLR_EDGE_RIGHT;
     const uint32_t v = WLR_EDGE_TOP | WLR_EDGE_BOTTOM;
