@@ -45,13 +45,17 @@ extern "C" {
  * @param wlr_output_layout_ptr  The outputs: The popup is kept on the
  *                               output of its anchor (positioner rules).
  *                               May be NULL (no constraint).
+ * @param window_ptr            The window the popup belongs to: It is kept
+ *                               beside the docks, as the window. NULL for the
+ *                               popup of a panel, and that has the output.
  *
  * @return Popup handle or NULL on error.
  */
 wlmaker_xdg_popup_t *wlmaker_xdg_popup_create(
     struct wlr_xdg_popup *wlr_xdg_popup_ptr,
     struct wlr_seat *wlr_seat_ptr,
-    struct wlr_output_layout *wlr_output_layout_ptr);
+    struct wlr_output_layout *wlr_output_layout_ptr,
+    wlmtk_window_t *window_ptr);
 
 /**
  * Destroys the popup.

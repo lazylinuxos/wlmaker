@@ -58,6 +58,8 @@ struct _wlmaker_xdg_popup_t {
     wlmtk_surface_t           *surface_ptr;
     /** The outputs, to keep the popup on its output. May be NULL. */
     struct wlr_output_layout  *wlr_output_layout_ptr;
+    /** The window it belongs to. NULL for a panel's. */
+    wlmtk_window_t            *window_ptr;
 };
 
 static void _wlmaker_xdg_popup_unconstrain(
@@ -93,7 +95,8 @@ static void handle_surface_commit(
 wlmaker_xdg_popup_t *wlmaker_xdg_popup_create(
     struct wlr_xdg_popup *wlr_xdg_popup_ptr,
     struct wlr_seat *wlr_seat_ptr,
-    struct wlr_output_layout *wlr_output_layout_ptr)
+    struct wlr_output_layout *wlr_output_layout_ptr,
+    wlmtk_window_t *window_ptr)
 {
     wlmaker_xdg_popup_t *wlmaker_xdg_popup_ptr = logged_calloc(
         1, sizeof(wlmaker_xdg_popup_t));
@@ -101,6 +104,7 @@ wlmaker_xdg_popup_t *wlmaker_xdg_popup_create(
     wlmaker_xdg_popup_ptr->wlr_seat_ptr = wlr_seat_ptr;
     wlmaker_xdg_popup_ptr->wlr_xdg_popup_ptr = wlr_xdg_popup_ptr;
     wlmaker_xdg_popup_ptr->wlr_output_layout_ptr = wlr_output_layout_ptr;
+    wlmaker_xdg_popup_ptr->window_ptr = window_ptr;
 
     if (!wlmtk_base_init(&wlmaker_xdg_popup_ptr->base, NULL)) {
         wlmaker_xdg_popup_destroy(wlmaker_xdg_popup_ptr);
@@ -206,8 +210,10 @@ void handle_reposition(
 /**
  * Keeps the popup on the output of its anchor, by the positioner's rules
  * (flip, slide, resize; as the client asked): Before, a menu near an
- * output's edge went past it, cut. The constraint box is the output, in the
- * coordinates of the popup's root toplevel surface.
+ * output's edge went past it, cut. The constraint box is the output, or for a
+ * window that is not fullscreen its usable area: The docks are drawn above the
+ * windows and their popups. In the coordinates of the popup's root toplevel
+ * surface.
  *
  * @param wlmaker_xdg_popup_ptr
  */
@@ -239,6 +245,12 @@ void _wlmaker_xdg_popup_unconstrain(wlmaker_xdg_popup_t *wlmaker_xdg_popup_ptr)
     if (NULL == output_ptr) return;
     struct wlr_box box;
     wlr_output_layout_get_box(layout_ptr, output_ptr, &box);
+    wlmtk_window_t *window_ptr = wlmaker_xdg_popup_ptr->window_ptr;
+    wlmtk_workspace_t *workspace_ptr = NULL == window_ptr ?
+        NULL : wlmtk_window_get_workspace(window_ptr);
+    if (NULL != workspace_ptr && !wlmtk_window_is_fullscreen(window_ptr)) {
+        box = wlmtk_workspace_get_maximize_extents(workspace_ptr, output_ptr);
+    }
     if (wlr_box_empty(&box)) return;
 
     box.x -= px - tx;
@@ -271,7 +283,8 @@ void handle_new_popup(
     wlmaker_xdg_popup_t *new_popup_ptr = wlmaker_xdg_popup_create(
         wlr_xdg_popup_ptr,
         wlmaker_xdg_popup_ptr->wlr_seat_ptr,
-        wlmaker_xdg_popup_ptr->wlr_output_layout_ptr);
+        wlmaker_xdg_popup_ptr->wlr_output_layout_ptr,
+        wlmaker_xdg_popup_ptr->window_ptr);
     if (NULL == new_popup_ptr) {
         wl_resource_post_error(
             wlr_xdg_popup_ptr->resource,

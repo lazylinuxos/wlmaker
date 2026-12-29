@@ -1950,7 +1950,8 @@ void _wlmaker_toplevel_icon_handle_layer_new_popup(
     struct wlr_xdg_popup *wlr_xdg_popup_ptr = data_ptr;
     wlmaker_xdg_popup_t *popup_ptr = wlmaker_xdg_popup_create(
         wlr_xdg_popup_ptr, toplevel_icon_ptr->server_ptr->wlr_seat_ptr,
-        toplevel_icon_ptr->server_ptr->wlr_output_layout_ptr);
+        toplevel_icon_ptr->server_ptr->wlr_output_layout_ptr,
+        NULL);
     if (NULL == popup_ptr) {
         wl_resource_post_error(wlr_xdg_popup_ptr->resource,
                                WL_DISPLAY_ERROR_NO_MEMORY,
