@@ -207,6 +207,15 @@ void wlmtk_menu_remove_item(wlmtk_menu_t *menu_ptr,
                             wlmtk_menu_item_t *menu_item_ptr);
 
 /**
+ * Gives all items the width of the widest.
+ *
+ * Private: Should only be called by the menu and by its items.
+ *
+ * @param menu_ptr
+ */
+void wlmtk_menu_update_width(wlmtk_menu_t *menu_ptr);
+
+/**
  * Registers `menu_item_ptr` as this submenu's parent item.
  *
  * @protected Must be called only from @ref wlmtk_menu_item_set_submenu.

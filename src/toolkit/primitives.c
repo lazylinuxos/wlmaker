@@ -23,6 +23,7 @@
 
 #include <libbase/libbase.h>
 #include <libintl.h>
+#include <math.h>
 #include <stddef.h>
 
 /** Space between the title and the ends of the title bar, in pixels. */
@@ -335,6 +336,27 @@ void wlmaker_primitives_draw_text(
     cairo_show_text(cairo_ptr, text_ptr);
 
     cairo_restore(cairo_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+int wlmaker_primitives_text_width(
+    const wlmtk_style_font_t *font_style_ptr,
+    const char *text_ptr)
+{
+    cairo_surface_t *surface_ptr = cairo_image_surface_create(
+        CAIRO_FORMAT_A8, 1, 1);
+    cairo_t *cairo_ptr = cairo_create(surface_ptr);
+    cairo_select_font_face(
+        cairo_ptr,
+        font_style_ptr->face,
+        CAIRO_FONT_SLANT_NORMAL,
+        wlmtk_style_font_weight_cairo_from_wlmtk(font_style_ptr->weight));
+    cairo_set_font_size(cairo_ptr, font_style_ptr->size);
+    cairo_text_extents_t extents;
+    cairo_text_extents(cairo_ptr, text_ptr, &extents);
+    cairo_destroy(cairo_ptr);
+    cairo_surface_destroy(surface_ptr);
+    return (int)ceil(extents.x_advance);
 }
 
 /* == Local (static) methods =============================================== */

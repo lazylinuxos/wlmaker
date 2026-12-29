@@ -569,24 +569,72 @@ msgstr ""
 
 #. TRANSLATORS: Name of a new workspace, with its number. As
 #. Window Maker's "Workspace %i".
-#: src/action.c:328
+#: src/action.c:407
 #, c-format
 msgid "Workspace %zu"
 msgstr ""
 
-#: src/appicons.c:190 src/dock_menu.c:339
+#: src/action.c:896
+msgid "Wheel up"
+msgstr ""
+
+#: src/action.c:897
+msgid "Wheel down"
+msgstr ""
+
+#: src/action.c:898
+msgid "Wheel left"
+msgstr ""
+
+#: src/action.c:899
+msgid "Wheel right"
+msgstr ""
+
+#: src/action.c:903
+msgid "Space"
+msgstr ""
+
+#: src/action.c:908
+msgid "Left"
+msgstr ""
+
+#: src/action.c:909
+msgid "Up"
+msgstr ""
+
+#: src/action.c:910
+msgid "Right"
+msgstr ""
+
+#: src/action.c:911
+msgid "Down"
+msgstr ""
+
+#: src/action.c:915
+msgid "Mute"
+msgstr ""
+
+#: src/action.c:916
+msgid "Volume +"
+msgstr ""
+
+#: src/action.c:917
+msgid "Volume -"
+msgstr ""
+
+#: src/appicons.c:190 src/dock_menu.c:333
 msgid "Unhide Here"
 msgstr ""
 
-#: src/appicons.c:194 src/dock_menu.c:347
+#: src/appicons.c:194 src/dock_menu.c:341
 msgid "Hide"
 msgstr ""
 
-#: src/appicons.c:194 src/dock_menu.c:347
+#: src/appicons.c:194 src/dock_menu.c:341
 msgid "Unhide"
 msgstr ""
 
-#: src/appicons.c:199 src/dock_menu.c:333 src/wlmdock.c:1286
+#: src/appicons.c:199 src/dock_menu.c:327 src/wlmdock.c:1305
 msgid "Launch"
 msgstr ""
 
@@ -594,12 +642,12 @@ msgstr ""
 msgid "Set Icon..."
 msgstr ""
 
-#: src/appicons.c:208 src/dock_menu.c:373 src/wlmdock.c:1289
+#: src/appicons.c:208 src/dock_menu.c:367 src/wlmdock.c:1308
 msgid "Kill"
 msgstr ""
 
 #. TRANSLATORS: %s is the name of the application.
-#: src/appicons.c:554 src/dock_menu.c:610
+#: src/appicons.c:554 src/dock_menu.c:604
 #, c-format
 msgid ""
 "%s will be forcibly closed.\n"
@@ -607,123 +655,123 @@ msgid ""
 "Please confirm."
 msgstr ""
 
-#: src/appicons.c:567 src/dock_menu.c:620
+#: src/appicons.c:567 src/dock_menu.c:614
 msgid "Kill Application"
 msgstr ""
 
-#: src/appicons.c:569 src/dock_menu.c:622
+#: src/appicons.c:569 src/dock_menu.c:616
 msgid "No"
 msgstr ""
 
-#: src/appicons.c:569 src/dock_menu.c:622
+#: src/appicons.c:569 src/dock_menu.c:616
 msgid "Yes"
 msgstr ""
 
-#: src/clip.c:2007 src/dock_menu.c:175 src/wlmdock.c:1340
+#: src/clip.c:2230 src/dock_menu.c:169 src/wlmdock.c:1359
 msgid "Move to Left Side"
 msgstr ""
 
-#: src/clip.c:2007 src/dock_menu.c:175 src/wlmdock.c:1339
+#: src/clip.c:2230 src/dock_menu.c:169 src/wlmdock.c:1358
 msgid "Move to Right Side"
 msgstr ""
 
-#: src/clip.c:2012 src/dock_menu.c:178 src/wlmdock.c:1348
+#: src/clip.c:2235 src/dock_menu.c:172 src/wlmdock.c:1367
 msgid "Move to Bottom"
 msgstr ""
 
-#: src/clip.c:2012 src/dock_menu.c:178 src/wlmdock.c:1348
+#: src/clip.c:2235 src/dock_menu.c:172 src/wlmdock.c:1367
 msgid "Move to Top"
 msgstr ""
 
-#: src/clip.c:2041
+#: src/clip.c:2264
 msgid "Next Workspace"
 msgstr ""
 
-#: src/clip.c:2044
+#: src/clip.c:2267
 msgid "Previous Workspace"
 msgstr ""
 
-#: src/clip.c:2048
+#: src/clip.c:2271
 msgid "New Workspace"
 msgstr ""
 
-#: src/clip.c:2051
+#: src/clip.c:2274
 msgid "Destroy Last Workspace"
 msgstr ""
 
-#: src/clip.c:2059 src/dock_menu.c:193 src/wlmdock.c:1354
+#: src/clip.c:2281 src/dock_menu.c:187 src/wlmdock.c:1373
 msgid "Restore Default Launchers"
 msgstr ""
 
-#: src/dock_menu.c:135 src/dock_menu.c:830
+#: src/dock_menu.c:135 src/dock_menu.c:818
 msgid "Drawer"
 msgstr ""
 
-#: src/dock_menu.c:149 src/dock_menu.c:291
+#: src/dock_menu.c:149 src/dock_menu.c:285
 msgid "Remove Icon"
 msgstr ""
 
-#: src/dock_menu.c:226
+#: src/dock_menu.c:220
 msgid "Dock position"
 msgstr ""
 
-#: src/dock_menu.c:232
+#: src/dock_menu.c:226
 msgid "Normal"
 msgstr ""
 
-#: src/dock_menu.c:233
+#: src/dock_menu.c:227
 msgid "Auto raise & lower"
 msgstr ""
 
-#: src/dock_menu.c:234 src/dock_menu.c:268 src/dock_menu.c:303
+#: src/dock_menu.c:228 src/dock_menu.c:262 src/dock_menu.c:297
 msgid "Keep on Top"
 msgstr ""
 
-#: src/dock_menu.c:251
+#: src/dock_menu.c:245
 msgid "Add a drawer"
 msgstr ""
 
-#: src/dock_menu.c:263
+#: src/dock_menu.c:257
 msgid "Drawer options"
 msgstr ""
 
-#: src/dock_menu.c:272
+#: src/dock_menu.c:266
 msgid "Collapsed"
 msgstr ""
 
-#: src/dock_menu.c:278
+#: src/dock_menu.c:272
 msgid "Autocollapse"
 msgstr ""
 
-#: src/dock_menu.c:284 src/dock_menu.c:309
+#: src/dock_menu.c:278 src/dock_menu.c:303
 msgid "Autoraise"
 msgstr ""
 
-#: src/dock_menu.c:300
+#: src/dock_menu.c:294
 msgid "Clip Options"
 msgstr ""
 
-#: src/dock_menu.c:340
+#: src/dock_menu.c:334
 msgid "Bring Here"
 msgstr ""
 
-#: src/dock_menu.c:357 src/dock_menu.c:359
+#: src/dock_menu.c:351 src/dock_menu.c:353
 msgid "Settings..."
 msgstr ""
 
-#: src/dock_menu.c:367
+#: src/dock_menu.c:361
 msgid "Remove drawer"
 msgstr ""
 
-#: src/dock_menu.c:831
+#: src/dock_menu.c:819
 msgid "All icons in this drawer will be detached!"
 msgstr ""
 
-#: src/dock_menu.c:832
+#: src/dock_menu.c:820
 msgid "Cancel"
 msgstr ""
 
-#: src/dock_menu.c:832 src/force_close.c:583
+#: src/dock_menu.c:820 src/force_close.c:608
 msgid "OK"
 msgstr ""
 
@@ -752,113 +800,113 @@ msgid ""
 "and is not closed by force."
 msgstr ""
 
-#: src/force_close.c:582
+#: src/force_close.c:607
 msgid "Force Close"
 msgstr ""
 
-#: src/icon_manager.c:989
+#: src/icon_manager.c:953
 msgid "Move Up"
 msgstr ""
 
-#: src/icon_manager.c:990
+#: src/icon_manager.c:954
 msgid "Move Down"
 msgstr ""
 
-#: src/icon_manager.c:991
+#: src/icon_manager.c:955
 msgid "Move Left"
 msgstr ""
 
-#: src/icon_manager.c:992
+#: src/icon_manager.c:956
 msgid "Move Right"
 msgstr ""
 
-#: src/icon_manager.c:1002
+#: src/icon_manager.c:966
 msgid "Dock-app"
 msgstr ""
 
-#: src/root_menu.c:1296
+#: src/root_menu.c:1385
 #, c-format
 msgid "Failed, exit code %d"
 msgstr ""
 
-#: src/root_menu.c:1302
+#: src/root_menu.c:1391
 #, c-format
 msgid "Failed, signal %d"
 msgstr ""
 
-#: src/root_menu.c:1316
+#: src/root_menu.c:1405
 #, c-format
 msgid "Failed to parse Plist ARRAY from \"%.*s\""
 msgstr ""
 
-#: src/root_menu.c:1333
+#: src/root_menu.c:1422
 #, c-format
 msgid "Failed to populate menu from Plist ARRAY \"%.*s\""
 msgstr ""
 
-#: src/tile_drag.c:770
+#: src/tile_drag.c:834
 msgid "The drawer is full"
 msgstr ""
 
-#: src/tile_drag.c:772
+#: src/tile_drag.c:836
 msgid "The Dock is full"
 msgstr ""
 
-#: src/tile_drag.c:774
+#: src/tile_drag.c:838
 msgid "The Clip is full"
 msgstr ""
 
-#: src/tl_menu.c:120
+#: src/tl_menu.c:132
 msgid "Maximize"
 msgstr ""
 
-#: src/tl_menu.c:126
+#: src/tl_menu.c:138
 msgid "Unmaximize"
 msgstr ""
 
-#: src/tl_menu.c:132
+#: src/tl_menu.c:144
 msgid "Fullscreen"
 msgstr ""
 
-#: src/tl_menu.c:138
+#: src/tl_menu.c:150
 msgid "Miniaturize"
 msgstr ""
 
-#: src/tl_menu.c:144
+#: src/tl_menu.c:156
 msgid "Shade"
 msgstr ""
 
-#: src/tl_menu.c:151
+#: src/tl_menu.c:163
 msgid "Unshade"
 msgstr ""
 
-#: src/tl_menu.c:158
+#: src/tl_menu.c:170
 msgid "Move to workspace ..."
 msgstr ""
 
-#: src/tl_menu.c:164
+#: src/tl_menu.c:176
 msgid "Close"
 msgstr ""
 
-#: src/toolkit/primitives.c:282 src/toolkit/primitives.c:294
+#: src/toolkit/primitives.c:283 src/toolkit/primitives.c:295
 msgid "Unnamed"
 msgstr ""
 
-#: src/toolkit/window.c:562
+#: src/toolkit/window.c:725
 #, c-format
 msgid "Unnamed window %p"
 msgstr ""
 
-#: src/wlmdock.c:1292
+#: src/wlmdock.c:1311
 msgid "Remove"
 msgstr ""
 
-#: src/zones.c:999
+#: src/zones.c:1030
 msgid ""
 "1-9 or arrows to choose · Enter snaps · Tab changes the layout · Esc cancels"
 msgstr ""
 
-#: src/zones.c:1044
+#: src/zones.c:1075
 msgid "Window layout: choose a layout, then a zone"
 msgstr ""
 

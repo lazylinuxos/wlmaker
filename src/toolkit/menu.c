@@ -350,6 +350,7 @@ void wlmtk_menu_add_item(wlmtk_menu_t *menu_ptr,
         wlmtk_menu_item_element(menu_item_ptr));
     wlmtk_menu_item_set_mode(menu_item_ptr, menu_ptr->mode);
     wlmtk_menu_item_set_parent_menu(menu_item_ptr, menu_ptr);
+    wlmtk_menu_update_width(menu_ptr);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -366,6 +367,25 @@ void wlmtk_menu_remove_item(wlmtk_menu_t *menu_ptr,
     bs_dllist_remove(
         &menu_ptr->items,
         wlmtk_dlnode_from_menu_item(menu_item_ptr));
+    wlmtk_menu_update_width(menu_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmtk_menu_update_width(wlmtk_menu_t *menu_ptr)
+{
+    int width = 0;
+    for (bs_dllist_node_t *dlnode_ptr = menu_ptr->items.head_ptr;
+         NULL != dlnode_ptr;
+         dlnode_ptr = dlnode_ptr->next_ptr) {
+        width = BS_MAX(width, wlmtk_menu_item_natural_width(
+                           wlmtk_menu_item_from_dlnode(dlnode_ptr)));
+    }
+    for (bs_dllist_node_t *dlnode_ptr = menu_ptr->items.head_ptr;
+         NULL != dlnode_ptr;
+         dlnode_ptr = dlnode_ptr->next_ptr) {
+        wlmtk_menu_item_set_width(
+            wlmtk_menu_item_from_dlnode(dlnode_ptr), width);
+    }
 }
 
 /* ------------------------------------------------------------------------- */

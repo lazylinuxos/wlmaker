@@ -112,6 +112,10 @@ static bool _wlmaker_keybindings_parse(
 static double _wlmaker_action_axis_value(
     const struct wlr_pointer_axis_event *wlr_pointer_axis_event_ptr,
     _wlmaker_action_axis_t *axis_ptr);
+static char *_wlmaker_action_combo_text(
+    uint32_t modifiers,
+    xkb_keysym_t keysym,
+    _wlmaker_action_axis_t axis);
 
 static bool _wlmaker_keybindings_bind_item(
     const char *key_ptr,
@@ -269,6 +273,39 @@ bool wlmaker_action_bind_more_keys(
     // The bindings are looked up in the order they were bound.
     return bspl_dict_foreach(
         keybindings_dict_ptr, _wlmaker_keybindings_bind_item, handle_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+char *wlmaker_action_shortcut(
+    const wlmaker_action_handle_t *handle_ptr,
+    wlmaker_action_t action,
+    const char *action_arg_ptr)
+{
+    const _wlmaker_action_binding_t *best_ptr = NULL;
+    int best_rank = 0;
+    for (bs_dequeue_node_t *qnode_ptr = handle_ptr->bindings.head_ptr;
+         NULL != qnode_ptr;
+         qnode_ptr = qnode_ptr->next_ptr) {
+        const _wlmaker_action_binding_t *binding_ptr = BS_CONTAINER_OF(
+            qnode_ptr, _wlmaker_action_binding_t, qnode);
+        if (binding_ptr->action != action) continue;
+        if ((NULL == binding_ptr->action_arg_ptr) !=
+            (NULL == action_arg_ptr)) continue;
+        if (NULL != action_arg_ptr &&
+            0 != strcmp(binding_ptr->action_arg_ptr, action_arg_ptr)) continue;
+
+        // Latin-1 keysyms are their characters.
+        int rank = __builtin_popcount(binding_ptr->combo.modifiers);
+        xkb_keysym_t keysym = binding_ptr->combo.keysym;
+        if (XKB_KEY_space > keysym || XKB_KEY_ydiaeresis < keysym) rank += 32;
+        if (NULL == best_ptr || rank < best_rank) {
+            best_ptr = binding_ptr;
+            best_rank = rank;
+        }
+    }
+    if (NULL == best_ptr) return NULL;
+    return _wlmaker_action_combo_text(
+        best_ptr->combo.modifiers, best_ptr->combo.keysym, best_ptr->axis);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -835,6 +872,85 @@ bool _wlmaker_keybindings_parse(
 
 /* ------------------------------------------------------------------------- */
 /**
+ * Writes a combination the way keyboards are labeled, eg. "Ctrl+Alt+T".
+ *
+ * @param modifiers
+ * @param keysym
+ * @param axis                The wheel direction, instead of `keysym`.
+ *
+ * @return The text, to be released with free(), or NULL on error.
+ */
+char *_wlmaker_action_combo_text(
+    uint32_t modifiers,
+    xkb_keysym_t keysym,
+    _wlmaker_action_axis_t axis)
+{
+    static const struct { uint32_t modifier; const char *name_ptr; }
+    modifier_names[] = {
+        { WLR_MODIFIER_LOGO, "Super+" },
+        { WLR_MODIFIER_CTRL, "Ctrl+" },
+        { WLR_MODIFIER_ALT, "Alt+" },
+        { WLR_MODIFIER_SHIFT, "Shift+" },
+    };
+    static const char *wheel_names[] = {
+        [_WLMAKER_ACTION_AXIS_WHEEL_UP] = N_("Wheel up"),
+        [_WLMAKER_ACTION_AXIS_WHEEL_DOWN] = N_("Wheel down"),
+        [_WLMAKER_ACTION_AXIS_WHEEL_LEFT] = N_("Wheel left"),
+        [_WLMAKER_ACTION_AXIS_WHEEL_RIGHT] = N_("Wheel right"),
+    };
+    static const struct { xkb_keysym_t keysym; const char *name_ptr; }
+    key_names[] = {
+        { XKB_KEY_space, N_("Space") },
+        { XKB_KEY_Return, "Enter" },
+        { XKB_KEY_Escape, "Esc" },
+        { XKB_KEY_BackSpace, "Backspace" },
+        { XKB_KEY_Delete, "Del" },
+        { XKB_KEY_Left, N_("Left") },
+        { XKB_KEY_Up, N_("Up") },
+        { XKB_KEY_Right, N_("Right") },
+        { XKB_KEY_Down, N_("Down") },
+        { XKB_KEY_Page_Up, "PgUp" },
+        { XKB_KEY_Page_Down, "PgDn" },
+        { XKB_KEY_ISO_Left_Tab, "Tab" },
+        { XKB_KEY_XF86AudioMute, N_("Mute") },
+        { XKB_KEY_XF86AudioRaiseVolume, N_("Volume +") },
+        { XKB_KEY_XF86AudioLowerVolume, N_("Volume -") },
+    };
+
+    char key[64] = "";
+    const char *key_ptr = key;
+    if (_WLMAKER_ACTION_AXIS_NONE != axis) {
+        key_ptr = wlmaker_i18n(wheel_names[axis]);
+    } else {
+        // Other names are not translated: Print, Home, F12, ScreenSaver.
+        if (XKB_KEY_exclam <= keysym && XKB_KEY_ydiaeresis >= keysym) {
+            xkb_keysym_to_utf8(
+                xkb_keysym_to_upper(keysym), key, sizeof(key));
+        } else {
+            xkb_keysym_get_name(keysym, key, sizeof(key));
+            if (0 == strncmp(key, "XF86", 4)) key_ptr = key + 4;
+        }
+        for (size_t i = 0; i < sizeof(key_names) / sizeof(key_names[0]); ++i) {
+            if (key_names[i].keysym == keysym) {
+                key_ptr = wlmaker_i18n(key_names[i].name_ptr);
+            }
+        }
+    }
+
+    char text[128] = "";
+    size_t len = 0;
+    for (size_t i = 0;
+         i < sizeof(modifier_names) / sizeof(modifier_names[0]); ++i) {
+        if (0 == (modifiers & modifier_names[i].modifier)) continue;
+        len += snprintf(
+            text + len, sizeof(text) - len, "%s", modifier_names[i].name_ptr);
+    }
+    snprintf(text + len, sizeof(text) - len, "%s", key_ptr);
+    return logged_strdup(text);
+}
+
+/* ------------------------------------------------------------------------- */
+/**
  * Computes the scrolled amount of an axis event, in wheel notches.
  *
  * @param wlr_pointer_axis_event_ptr
@@ -1216,6 +1332,7 @@ static void test_keybindings_formats(bs_test_t *test_ptr);
 static void test_locked(bs_test_t *test_ptr);
 static void test_workspace_index(bs_test_t *test_ptr);
 static void test_wheel_bindings(bs_test_t *test_ptr);
+static void test_shortcut(bs_test_t *test_ptr);
 
 /** Test cases for key bindings. */
 static const bs_test_case_t   wlmaker_action_test_cases[] = {
@@ -1225,6 +1342,7 @@ static const bs_test_case_t   wlmaker_action_test_cases[] = {
     { true, "locked", test_locked },
     { true, "workspace_index", test_workspace_index },
     { true, "wheel_bindings", test_wheel_bindings },
+    { true, "shortcut", test_shortcut },
     BS_TEST_CASE_SENTINEL()
 };
 
@@ -1526,6 +1644,62 @@ void test_workspace_index(bs_test_t *test_ptr)
     BS_TEST_VERIFY_NEQ(test_ptr, NULL, handle_ptr);
     if (NULL != handle_ptr) wlmaker_action_unbind_keys(handle_ptr);
     bspl_object_unref(obj_ptr);
+    wlmim_input_manager_destroy(server.input_manager_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+/** Tests the text of the keys bound to an action, and which one is chosen. */
+void test_shortcut(bs_test_t *test_ptr)
+{
+    static const struct {
+        wlmaker_action_t action;
+        const char *arg_ptr;
+        const char *expected_ptr;
+    } cases[] = {
+        { WLMAKER_ACTION_SHELL_EXECUTE, "files", "Super+E" },
+        { WLMAKER_ACTION_SHELL_EXECUTE, "terminal", "Ctrl+Alt+T" },
+        { WLMAKER_ACTION_SHELL_EXECUTE, "sound", "AudioMedia" },
+        { WLMAKER_ACTION_SHELL_EXECUTE, "other", NULL },
+        { WLMAKER_ACTION_SHELL_EXECUTE, NULL, NULL },
+        { WLMAKER_ACTION_LOCK_SCREEN, NULL, "Super+Esc" },
+        { WLMAKER_ACTION_WORKSPACE_TO_NEXT, NULL, "Super+Ctrl+Shift+Right" },
+        { WLMAKER_ACTION_ZOOM_IN, NULL, "Ctrl++" },
+        { WLMAKER_ACTION_QUIT, NULL, NULL },
+    };
+    wlmaker_server_t server = {
+        .input_manager_ptr = wlmim_input_manager_create(
+            NULL, NULL, NULL, NULL, NULL, NULL, NULL)
+    };
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, server.input_manager_ptr);
+    const char *c =
+        "{ \"Logo+E\" = (ShellExecute, files);"
+        " \"Ctrl+Alt+Shift+x\" = (ShellExecute, terminal);"
+        " \"Alt+Ctrl+t\" = (ShellExecute, terminal);"
+        " \"F9\" = (ShellExecute, terminal);"
+        " \"XF86AudioMedia\" = (ShellExecute, sound);"
+        " \"Logo+Escape\" = LockScreen;"
+        " \"Shift+Ctrl+Logo+Right\" = WorkspaceNext;"
+        " \"Ctrl+WheelUp\" = ZoomIn;"
+        " \"Ctrl+plus\" = ZoomIn; }";
+    bspl_object_t *obj_ptr = bspl_create_object_from_plist_data(
+        (const uint8_t*)c, strlen(c));
+    wlmaker_action_handle_t *handle_ptr = wlmaker_action_bind_keys(
+        &server, bspl_dict_from_object(obj_ptr), false);
+    bspl_object_unref(obj_ptr);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, handle_ptr);
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        char *text_ptr = wlmaker_action_shortcut(
+            handle_ptr, cases[i].action, cases[i].arg_ptr);
+        if (NULL == cases[i].expected_ptr) {
+            BS_TEST_VERIFY_EQ(test_ptr, NULL, text_ptr);
+        } else {
+            BS_TEST_VERIFY_STREQ(
+                test_ptr, cases[i].expected_ptr, text_ptr);
+        }
+        free(text_ptr);
+    }
+    wlmaker_action_unbind_keys(handle_ptr);
     wlmim_input_manager_destroy(server.input_manager_ptr);
 }
 

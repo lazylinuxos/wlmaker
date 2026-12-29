@@ -159,6 +159,23 @@ bool wlmaker_action_process_axis(
     uint32_t modifiers);
 
 /**
+ * Returns the keys bound to the action, as text to show, eg. "Super+E".
+ *
+ * Of several, those with a key that prints a character come first (the one of
+ * a letter is found on any keyboard), then those with fewer modifiers.
+ *
+ * @param handle_ptr
+ * @param action
+ * @param action_arg_ptr      The argument bound with the action, or NULL.
+ *
+ * @return The text, to be released with free(), or NULL if none is bound.
+ */
+char *wlmaker_action_shortcut(
+    const wlmaker_action_handle_t *handle_ptr,
+    wlmaker_action_t action,
+    const char *action_arg_ptr);
+
+/**
  * Unbinds actions previously bound by @ref wlmaker_action_bind_keys.
  *
  * @param handle_ptr

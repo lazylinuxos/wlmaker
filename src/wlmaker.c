@@ -43,6 +43,7 @@
 
 #include "../share/theme.h"  // IWYU pragma: keep
 #include "action.h"
+#include "action_item.h"
 #include "backend/backend.h"
 #include "clip.h"
 #include "config.h"
@@ -443,6 +444,7 @@ int main(__UNUSED__ int argc, __UNUSED__ const char **argv)
         bs_log(BS_ERROR, "Failed to bind keys.");
         return EXIT_FAILURE;
     }
+    wlmaker_action_items_update_shortcuts();
 
     // SIGHUP reloads the configuration. The signal is blocked for regular
     // delivery: Not for launched programs.

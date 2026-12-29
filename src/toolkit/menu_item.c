@@ -28,6 +28,7 @@
 #include <linux/input-event-codes.h>
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "base.h"
 #include "buffer.h"
@@ -68,6 +69,12 @@ struct _wlmtk_menu_item_t {
 
     /** Text to be shown for the menu item. */
     char                      *text_ptr;
+    /** Keys that do the same as the item. NULL if none. */
+    char                      *shortcut_ptr;
+    /** Width that shows the item in full. */
+    int                       natural_width;
+    /** Width the item has. */
+    int                       width;
     /** Mode of the menu (and the item). */
     enum wlmtk_menu_mode      mode;
 
@@ -97,6 +104,12 @@ struct _wlmtk_menu_item_t {
     const struct wlmtk_menu_style *style_ptr;
 };
 
+/** Space left and right of the text, in pixels. */
+#define _WLMTK_MENU_ITEM_PADDING 6
+/** Least space between the text and what is at the right of it, in pixels. */
+#define _WLMTK_MENU_ITEM_GAP 18
+
+static void _wlmtk_menu_item_update_width(wlmtk_menu_item_t *menu_item_ptr);
 static bool _wlmtk_menu_item_redraw(
     wlmtk_menu_item_t *menu_item_ptr,
     const struct wlmtk_menu_item_style *style_ptr);
@@ -117,6 +130,7 @@ static void _wlmtk_menu_item_draw_submenu_hint(
 static void _wlmtk_menu_item_draw_indicator(
     cairo_t *cairo_ptr,
     const struct wlmtk_menu_item_style *style_ptr,
+    int width,
     wlmtk_menu_item_indicator_t indicator,
     bool checked,
     uint32_t color);
@@ -245,6 +259,7 @@ wlmtk_menu_item_t *wlmtk_menu_item_create(
 
     // TODO(kaeser@gubbe.ch): Should not be required!
     menu_item_ptr->enabled = true;
+    _wlmtk_menu_item_update_width(menu_item_ptr);
     _wlmtk_menu_item_set_state(menu_item_ptr, WLMTK_MENU_ITEM_ENABLED);
     _wlmtk_menu_item_redraw(menu_item_ptr, &menu_item_ptr->style_ptr->item);
 
@@ -279,6 +294,8 @@ void wlmtk_menu_item_destroy(wlmtk_menu_item_t *menu_item_ptr)
         free(menu_item_ptr->text_ptr);
         menu_item_ptr->text_ptr = NULL;
     }
+    free(menu_item_ptr->shortcut_ptr);
+    menu_item_ptr->shortcut_ptr = NULL;
 
     wlr_buffer_drop_nullify(&menu_item_ptr->wlr_buffer_ptr);
 
@@ -305,6 +322,7 @@ bool wlmtk_menu_item_set_style(
     wlmtk_menu_style_ref_t *old_ref_ptr = menu_item_ptr->style_ref_ptr;
     menu_item_ptr->style_ref_ptr = style_ref_ptr;
     menu_item_ptr->style_ptr = wlmtk_menu_style_ref_retain(style_ref_ptr);
+    _wlmtk_menu_item_update_width(menu_item_ptr);
 
     bool rv = true;
     rv &= _wlmtk_menu_item_redraw(
@@ -394,6 +412,7 @@ void wlmtk_menu_item_set_submenu(
         wlmtk_menu_set_mode(menu_item_ptr->submenu_ptr, menu_item_ptr->mode);
         wlmtk_menu_set_parent_item(submenu_ptr, menu_item_ptr);
     }
+    _wlmtk_menu_item_update_width(menu_item_ptr);
 
     _wlmtk_menu_item_redraw(menu_item_ptr, &menu_item_ptr->style_ptr->item);
 }
@@ -440,6 +459,7 @@ bool wlmtk_menu_item_set_text(
 
     if (NULL != menu_item_ptr->text_ptr) free(menu_item_ptr->text_ptr);
     menu_item_ptr->text_ptr = new_text_ptr;
+    _wlmtk_menu_item_update_width(menu_item_ptr);
 
     return _wlmtk_menu_item_redraw(
         menu_item_ptr,
@@ -453,6 +473,57 @@ const char *wlmtk_menu_item_get_text(const wlmtk_menu_item_t *menu_item_ptr)
 }
 
 /* ------------------------------------------------------------------------- */
+bool wlmtk_menu_item_set_shortcut(
+    wlmtk_menu_item_t *menu_item_ptr,
+    const char *shortcut_ptr)
+{
+    const char *old_ptr = menu_item_ptr->shortcut_ptr;
+    if (old_ptr == shortcut_ptr) return true;
+    if (NULL != old_ptr && NULL != shortcut_ptr &&
+        0 == strcmp(old_ptr, shortcut_ptr)) return true;
+
+    char *new_shortcut_ptr = NULL;
+    if (NULL != shortcut_ptr) {
+        new_shortcut_ptr = logged_strdup(shortcut_ptr);
+        if (NULL == new_shortcut_ptr) return false;
+    }
+    free(menu_item_ptr->shortcut_ptr);
+    menu_item_ptr->shortcut_ptr = new_shortcut_ptr;
+    _wlmtk_menu_item_update_width(menu_item_ptr);
+
+    return _wlmtk_menu_item_redraw(
+        menu_item_ptr,
+        &menu_item_ptr->style_ptr->item);
+}
+
+/* ------------------------------------------------------------------------- */
+const char *wlmtk_menu_item_get_shortcut(
+    const wlmtk_menu_item_t *menu_item_ptr)
+{
+    return menu_item_ptr->shortcut_ptr;
+}
+
+/* ------------------------------------------------------------------------- */
+int wlmtk_menu_item_natural_width(const wlmtk_menu_item_t *menu_item_ptr)
+{
+    return menu_item_ptr->natural_width;
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmtk_menu_item_set_width(wlmtk_menu_item_t *menu_item_ptr, int width)
+{
+    if (menu_item_ptr->width == width) return;
+    menu_item_ptr->width = width;
+    _wlmtk_menu_item_redraw(menu_item_ptr, &menu_item_ptr->style_ptr->item);
+    wlmtk_element_invalidate_parent_layout(
+        wlmtk_menu_item_element(menu_item_ptr));
+    if (WLMTK_MENU_ITEM_HIGHLIGHTED == menu_item_ptr->state &&
+        NULL != menu_item_ptr->submenu_ptr) {
+        _wlmtk_menu_item_place_submenu(menu_item_ptr);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
 bool wlmtk_menu_item_set_indicator(
     wlmtk_menu_item_t *menu_item_ptr,
     wlmtk_menu_item_indicator_t indicator,
@@ -462,6 +533,7 @@ bool wlmtk_menu_item_set_indicator(
         menu_item_ptr->checked == checked) return true;
     menu_item_ptr->indicator = indicator;
     menu_item_ptr->checked = checked;
+    _wlmtk_menu_item_update_width(menu_item_ptr);
     return _wlmtk_menu_item_redraw(
         menu_item_ptr,
         &menu_item_ptr->style_ptr->item);
@@ -558,6 +630,35 @@ wlmtk_element_t *wlmtk_menu_item_element(wlmtk_menu_item_t *menu_item_ptr)
 }
 
 /* == Local (static) methods =============================================== */
+
+/* ------------------------------------------------------------------------- */
+/** Measures the item, and has the menu adapt. The caller redraws the item. */
+void _wlmtk_menu_item_update_width(wlmtk_menu_item_t *menu_item_ptr)
+{
+    const struct wlmtk_menu_item_style *style_ptr =
+        &menu_item_ptr->style_ptr->item;
+    int width = 2 * _WLMTK_MENU_ITEM_PADDING;
+    if (NULL != menu_item_ptr->text_ptr) {
+        width += wlmaker_primitives_text_width(
+            &style_ptr->font, menu_item_ptr->text_ptr);
+    }
+    if (NULL != menu_item_ptr->submenu_ptr ||
+        WLMTK_MENU_ITEM_INDICATOR_NONE != menu_item_ptr->indicator) {
+        width += (int)style_ptr->height;
+    } else if (NULL != menu_item_ptr->shortcut_ptr) {
+        width += _WLMTK_MENU_ITEM_GAP + wlmaker_primitives_text_width(
+            &style_ptr->font, menu_item_ptr->shortcut_ptr);
+    }
+    // A message (eg. of a generator that failed) is not to fill the screen.
+    menu_item_ptr->natural_width = BS_MAX(
+        (int)style_ptr->width, BS_MIN(width, 2 * (int)style_ptr->width));
+
+    if (NULL != menu_item_ptr->menu_ptr) {
+        wlmtk_menu_update_width(menu_item_ptr->menu_ptr);
+    } else {
+        menu_item_ptr->width = menu_item_ptr->natural_width;
+    }
+}
 
 /* ------------------------------------------------------------------------- */
 /**
@@ -710,7 +811,7 @@ void _wlmtk_menu_item_element_get_dimensions(
     }
     if (NULL != left_ptr) *left_ptr = 0;
     if (NULL != top_ptr) *top_ptr = 0;
-    if (NULL != right_ptr) *right_ptr = menu_item_ptr->style_ptr->item.width;
+    if (NULL != right_ptr) *right_ptr = menu_item_ptr->width;
     if (NULL != bottom_ptr) *bottom_ptr = menu_item_ptr->style_ptr->item.height;
 }
 
@@ -730,11 +831,11 @@ struct wlr_buffer *_wlmtk_menu_item_create_buffer(
     const struct wlmtk_menu_item_style *style_ptr)
 {
     struct wlr_buffer *wlr_buffer_ptr = bs_gfxbuf_create_wlr_buffer(
-        style_ptr->width, style_ptr->height);
+        menu_item_ptr->width, style_ptr->height);
     if (NULL == wlr_buffer_ptr) {
         bs_log(BS_ERROR,
-               "Failed bs_gfxbuf_create_wlr_buffer(%"PRIu64",, %"PRIu64")",
-               style_ptr->width, style_ptr->height);
+               "Failed bs_gfxbuf_create_wlr_buffer(%d, %"PRIu64")",
+               menu_item_ptr->width, style_ptr->height);
         return NULL;
     }
 
@@ -766,17 +867,32 @@ struct wlr_buffer *_wlmtk_menu_item_create_buffer(
         _wlmtk_menu_item_draw_submenu_hint(
             cairo_ptr,
             style_ptr,
-            style_ptr->width - style_ptr->height * 0.6,
+            menu_item_ptr->width - style_ptr->height * 0.6,
             style_ptr->height * 0.3);
     } else if (WLMTK_MENU_ITEM_INDICATOR_NONE != menu_item_ptr->indicator) {
         _wlmtk_menu_item_draw_indicator(
-            cairo_ptr, style_ptr, menu_item_ptr->indicator,
-            menu_item_ptr->checked, color);
+            cairo_ptr, style_ptr, menu_item_ptr->width,
+            menu_item_ptr->indicator, menu_item_ptr->checked, color);
+    } else if (NULL != menu_item_ptr->shortcut_ptr) {
+        int shortcut_x = menu_item_ptr->width - _WLMTK_MENU_ITEM_PADDING -
+            wlmaker_primitives_text_width(
+                &style_ptr->font, menu_item_ptr->shortcut_ptr);
+        wlmaker_primitives_draw_text(
+            cairo_ptr,
+            shortcut_x, 2 + style_ptr->font.size,
+            &style_ptr->font,
+            color,
+            menu_item_ptr->shortcut_ptr);
+        // A text wider than the item's limit ends before the shortcut.
+        cairo_rectangle(
+            cairo_ptr, 0, 0,
+            BS_MAX(0, shortcut_x - _WLMTK_MENU_ITEM_GAP), style_ptr->height);
+        cairo_clip(cairo_ptr);
     }
 
     wlmaker_primitives_draw_text(
         cairo_ptr,
-        6, 2 + style_ptr->font.size,
+        _WLMTK_MENU_ITEM_PADDING, 2 + style_ptr->font.size,
         &style_ptr->font,
         color,
         text_ptr);
@@ -831,6 +947,7 @@ void _wlmtk_menu_item_draw_submenu_hint(
  *
  * @param cairo_ptr
  * @param style_ptr
+ * @param width               Width of the item.
  * @param indicator
  * @param checked
  * @param color               Color of the check mark or the dot: The text's.
@@ -838,13 +955,14 @@ void _wlmtk_menu_item_draw_submenu_hint(
 void _wlmtk_menu_item_draw_indicator(
     cairo_t *cairo_ptr,
     const struct wlmtk_menu_item_style *style_ptr,
+    int width,
     wlmtk_menu_item_indicator_t indicator,
     bool checked,
     uint32_t color)
 {
     double h = style_ptr->height;
     double size = h * 0.5;
-    double x = style_ptr->width - h * 0.35 - size;
+    double x = width - h * 0.35 - size;
     double y = (h - size) / 2.0;
     double lw = BS_MAX(1.0, (double)style_ptr->bezel_width);
 
@@ -1023,6 +1141,7 @@ static void test_triggered(bs_test_t *test_ptr);
 static void test_right_click(bs_test_t *test_ptr);
 static void test_submenu_highlight(bs_test_t *test_ptr);
 static void test_indicator(bs_test_t *test_ptr);
+static void test_width(bs_test_t *test_ptr);
 
 /** Test cases */
 static const bs_test_case_t _wlmtk_menu_item_test_cases[] = {
@@ -1035,6 +1154,7 @@ static const bs_test_case_t _wlmtk_menu_item_test_cases[] = {
     { 1, "right_click", test_right_click },
     { 1, "submenu_highlight", test_submenu_highlight },
     { 1, "indicator", test_indicator },
+    { 1, "width", test_width },
     BS_TEST_CASE_SENTINEL()
 };
 
@@ -1167,7 +1287,8 @@ void test_pointer(bs_test_t *test_ptr)
     BS_TEST_VERIFY_EQ(test_ptr, NULL, item_ptr->wlr_buffer_ptr);
     BS_TEST_VERIFY_EQ(test_ptr, NULL, item_ptr->super_buffer.wlr_buffer_ptr);
     struct wlr_box box = wlmtk_element_get_dimensions_box(e);
-    BS_TEST_VERIFY_EQ(test_ptr, 80, box.width);
+    BS_TEST_VERIFY_EQ(
+        test_ptr, wlmtk_menu_item_natural_width(item_ptr), box.width);
     BS_TEST_VERIFY_EQ(test_ptr, (int)s->item.height, box.height);
     wlmtk_menu_set_open(menu_ptr, true);
     BS_TEST_VERIFY_NEQ(test_ptr, NULL, item_ptr->wlr_buffer_ptr);
@@ -1457,6 +1578,18 @@ void test_submenu_highlight(bs_test_t *test_ptr)
     BS_TEST_VERIFY_NEQ(
         test_ptr, WLMTK_MENU_ITEM_HIGHLIGHTED, wlmtk_menu_item_get_state(s1));
 
+    // Then: The menu widens and narrows. The open submenu stays beside it.
+    int x, y;
+    wlmtk_menu_item_set_text(i1, "A title wider than the menu is by default");
+    int width = wlmtk_element_get_dimensions_box(
+        wlmtk_menu_item_element(i2)).width;
+    BS_TEST_VERIFY_TRUE(test_ptr, 200 < width);
+    wlmtk_element_get_position(wlmtk_menu_element(submenu_ptr), &x, &y);
+    BS_TEST_VERIFY_EQ(test_ptr, width, x);
+    wlmtk_menu_item_set_text(i1, "");
+    wlmtk_element_get_position(wlmtk_menu_element(submenu_ptr), &x, &y);
+    BS_TEST_VERIFY_EQ(test_ptr, 200, x);
+
     // Then: Move pointer into submenu again. Release button. Must trigger.
     mev = (wlmtk_pointer_motion_event_t){ .x = 209, .y = 36 };
     BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_element_pointer_motion(me, &mev));
@@ -1537,6 +1670,80 @@ void test_indicator(bs_test_t *test_ptr)
 
     wlmtk_menu_item_destroy(item_ptr);
     wlmtk_menu_style_ref_release(wlmtk_menu_style_to_ref(s));
+}
+
+/* ------------------------------------------------------------------------- */
+/** Tests that a menu is as wide as its widest item, with the shortcut. */
+void test_width(bs_test_t *test_ptr)
+{
+    struct wlmtk_menu_style *s = wlmtk_menu_style_create();
+    *s = _test_style;
+    wlmtk_menu_style_ref_t *sr = wlmtk_menu_style_to_ref(s);
+    wlmtk_menu_t *menu_ptr = wlmtk_menu_create(sr);
+    wlmtk_menu_item_t *i1_ptr = wlmtk_menu_item_create(sr);
+    wlmtk_menu_item_t *i2_ptr = wlmtk_menu_item_create(sr);
+    BS_TEST_VERIFY_TRUE_OR_RETURN(test_ptr, menu_ptr && i1_ptr && i2_ptr);
+    wlmtk_menu_add_item(menu_ptr, i1_ptr);
+    wlmtk_menu_add_item(menu_ptr, i2_ptr);
+    wlmtk_element_t *e1_ptr = wlmtk_menu_item_element(i1_ptr);
+    wlmtk_element_t *e2_ptr = wlmtk_menu_item_element(i2_ptr);
+
+    // Short texts: The width of the style.
+    wlmtk_menu_item_set_text(i1_ptr, "Lock");
+    wlmtk_menu_item_set_text(i2_ptr, "Quit");
+    BS_TEST_VERIFY_EQ(
+        test_ptr, 200, wlmtk_element_get_dimensions_box(e1_ptr).width);
+
+    // A shortcut that does not fit widens both, also while shown.
+    wlmtk_menu_set_open(menu_ptr, true);
+    wlmtk_menu_item_set_text(i1_ptr, "A somewhat longer title");
+    wlmtk_menu_item_set_shortcut(i1_ptr, "Super+Ctrl+Shift+L");
+    int width = wlmtk_element_get_dimensions_box(e1_ptr).width;
+    BS_TEST_VERIFY_TRUE(test_ptr, 200 < width && 400 >= width);
+    BS_TEST_VERIFY_EQ(
+        test_ptr, width, wlmtk_element_get_dimensions_box(e2_ptr).width);
+    BS_TEST_VERIFY_EQ(test_ptr, width, i2_ptr->wlr_buffer_ptr->width);
+
+    // Without it, or without the item, the menu narrows again.
+    wlmtk_menu_item_set_shortcut(i1_ptr, NULL);
+    BS_TEST_VERIFY_TRUE(
+        test_ptr, width > wlmtk_element_get_dimensions_box(e2_ptr).width);
+    wlmtk_menu_item_set_shortcut(i1_ptr, "Super+Ctrl+Shift+L");
+    wlmtk_menu_remove_item(menu_ptr, i1_ptr);
+    BS_TEST_VERIFY_EQ(
+        test_ptr, 200, wlmtk_element_get_dimensions_box(e2_ptr).width);
+
+    // No menu grows without limit.
+    char text[200];
+    memset(text, 'W', sizeof(text) - 1);
+    text[sizeof(text) - 1] = '\0';
+    wlmtk_menu_item_set_text(i2_ptr, text);
+    BS_TEST_VERIFY_EQ(
+        test_ptr, 400, wlmtk_element_get_dimensions_box(e2_ptr).width);
+
+    // The shortcut looks the same beside any text that is cut off.
+    wlmtk_menu_item_set_shortcut(i2_ptr, "Super+L");
+    int shortcut_width = _WLMTK_MENU_ITEM_PADDING + _WLMTK_MENU_ITEM_GAP +
+        wlmaker_primitives_text_width(&s->item.font, "Super+L");
+    struct wlr_buffer *first_ptr = wlr_buffer_lock(i2_ptr->wlr_buffer_ptr);
+    memset(text, 'M', sizeof(text) - 1);
+    wlmtk_menu_item_set_text(i2_ptr, text);
+    bs_gfxbuf_t *g1_ptr = bs_gfxbuf_from_wlr_buffer(first_ptr);
+    bs_gfxbuf_t *g2_ptr = bs_gfxbuf_from_wlr_buffer(i2_ptr->wlr_buffer_ptr);
+    BS_TEST_VERIFY_NEQ(test_ptr, first_ptr, i2_ptr->wlr_buffer_ptr);
+    for (unsigned y = 0; y < g1_ptr->height; ++y) {
+        size_t begin = (y + 1) * g1_ptr->pixels_per_line -
+            (g1_ptr->pixels_per_line - g1_ptr->width) - shortcut_width;
+        BS_TEST_VERIFY_EQ(
+            test_ptr, 0,
+            memcmp(g1_ptr->data_ptr + begin, g2_ptr->data_ptr + begin,
+                   shortcut_width * sizeof(uint32_t)));
+    }
+    wlr_buffer_unlock(first_ptr);
+
+    wlmtk_menu_item_destroy(i1_ptr);
+    wlmtk_menu_destroy(menu_ptr);
+    wlmtk_menu_style_ref_release(sr);
 }
 
 /* == End of menu_item.c =================================================== */

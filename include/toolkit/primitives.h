@@ -187,6 +187,18 @@ void wlmaker_primitives_draw_text(
     uint32_t color,
     const char *text_ptr);
 
+/**
+ * Returns the width @ref wlmaker_primitives_draw_text needs for the text.
+ *
+ * @param font_style_ptr
+ * @param text_ptr
+ *
+ * @return Width, in pixels.
+ */
+int wlmaker_primitives_text_width(
+    const wlmtk_style_font_t *font_style_ptr,
+    const char *text_ptr);
+
 /** Unit tests. */
 extern const bs_test_set_t wlmaker_primitives_test_set;
 

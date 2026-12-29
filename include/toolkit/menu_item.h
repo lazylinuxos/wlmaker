@@ -203,6 +203,40 @@ bool wlmtk_menu_item_set_text(
     wlmtk_menu_item_t *menu_item_ptr,
     const char *text_ptr);
 
+/**
+ * Sets the keys that do the same as the item, shown at its right end.
+ *
+ * @param menu_item_ptr
+ * @param shortcut_ptr        Eg. "Ctrl+Alt+T", or NULL for none.
+ *
+ * @return true on success.
+ */
+bool wlmtk_menu_item_set_shortcut(
+    wlmtk_menu_item_t *menu_item_ptr,
+    const char *shortcut_ptr);
+
+/** @return The keys shown for the item, or NULL if it has none. */
+const char *wlmtk_menu_item_get_shortcut(
+    const wlmtk_menu_item_t *menu_item_ptr);
+
+/**
+ * Returns the width that shows the item in full: Its text, and the shortcut,
+ * submenu hint or indicator beside it. At least the width of the style.
+ *
+ * @param menu_item_ptr
+ */
+int wlmtk_menu_item_natural_width(const wlmtk_menu_item_t *menu_item_ptr);
+
+/**
+ * Sets the width the item is drawn with.
+ *
+ * Private: Should only be called by the menu, the same for all its items.
+ *
+ * @param menu_item_ptr
+ * @param width
+ */
+void wlmtk_menu_item_set_width(wlmtk_menu_item_t *menu_item_ptr, int width);
+
 /** @return The text of the menu item, or NULL if it has none. */
 const char *wlmtk_menu_item_get_text(const wlmtk_menu_item_t *menu_item_ptr);
 

@@ -49,6 +49,7 @@
 #undef WLR_USE_UNSTABLE
 
 #include "action.h"
+#include "action_item.h"
 #include "default_configuration.h"
 #include "gtk_shell.h"
 #include "input/manager.h"
@@ -605,6 +606,7 @@ bool wlmaker_server_bind_keys(
         wlmaker_action_unbind_keys(server_ptr->action_handle_ptr);
     }
     server_ptr->action_handle_ptr = handle_ptr;
+    wlmaker_action_items_update_shortcuts();
     return true;
 }
 
