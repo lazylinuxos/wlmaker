@@ -282,6 +282,10 @@ void input_observation_manager_handle_create_pointer_observer(
         wl_client_post_no_memory(wl_client_ptr);
         return;
     }
+
+    // A pointer at rest sends no frame: Report where it is now.
+    _wlmaker_input_position_observer_handle_cursor_frame(
+        &position_observer_ptr->cursor_frame_listener, NULL);
 }
 
 /* ------------------------------------------------------------------------- */
