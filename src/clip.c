@@ -240,8 +240,8 @@ struct _wlmaker_clip_t {
     /** For each icon of the grid: Whether its cell was not stored. */
     bool                      *grid_derived_ptr;
     /**
-     * Highest lane of the icons that are not in a cell stored: The column had
-     * no room for them. Windows keep off the lanes up to there.
+     * Highest lane of the icons the column has no room for. Windows keep off
+     * the lanes up to there.
      */
     int                       overflow_lane;
     /** Lanes 1 .. of the grid. Lane 0 is the Clip's own dock. */
@@ -3722,19 +3722,15 @@ void _wlmaker_clip_update_grid(wlmaker_clip_t *clip_ptr)
     size_t n = nl + nd;
     wlmaker_clip_cell_t *cells_ptr = NULL;
     bool *stored_ptr = NULL;
-    bool *moved_ptr = NULL;
     size_t *order_ptr = NULL;
     if (0 < n) {
         cells_ptr = logged_calloc(n, sizeof(wlmaker_clip_cell_t));
         stored_ptr = logged_calloc(n, sizeof(bool));
-        moved_ptr = logged_calloc(n, sizeof(bool));
         order_ptr = logged_calloc(n, sizeof(size_t));
-        if (NULL == cells_ptr || NULL == stored_ptr || NULL == moved_ptr ||
-            NULL == order_ptr) {
+        if (NULL == cells_ptr || NULL == stored_ptr || NULL == order_ptr) {
             // Keeps the grid as it was.
             if (NULL != cells_ptr) free(cells_ptr);
             if (NULL != stored_ptr) free(stored_ptr);
-            if (NULL != moved_ptr) free(moved_ptr);
             if (NULL != order_ptr) free(order_ptr);
             return;
         }
@@ -3786,16 +3782,9 @@ void _wlmaker_clip_update_grid(wlmaker_clip_t *clip_ptr)
         wlmaker_clip_grid_bounds(corner, b.x, b.y, size, pitch,
                                  &area, &grid.lanes, &grid.slots);
     }
-    wlmaker_clip_grid_resolve(&grid, stored_ptr, order_ptr, moved_ptr);
+    wlmaker_clip_grid_resolve(&grid, stored_ptr, order_ptr);
     free(order_ptr);
-    clip_ptr->overflow_lane = 0;
-    for (size_t i = 0; i < n; ++i) {
-        if (moved_ptr[i]) {
-            clip_ptr->overflow_lane = BS_MAX(
-                clip_ptr->overflow_lane, cells_ptr[i].lane);
-        }
-    }
-    if (NULL != moved_ptr) free(moved_ptr);
+    clip_ptr->overflow_lane = wlmaker_clip_grid_overflow_lane(&grid);
 
     if (NULL != clip_ptr->grid.cells_ptr) free(clip_ptr->grid.cells_ptr);
     if (NULL != clip_ptr->grid_derived_ptr) free(clip_ptr->grid_derived_ptr);

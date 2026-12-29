@@ -313,8 +313,7 @@ bool wlmaker_clip_grid_free_cell(
 void wlmaker_clip_grid_resolve(
     wlmaker_clip_grid_t *grid_ptr,
     const bool *stored_ptr,
-    const size_t *order_ptr,
-    bool *derived_ptr)
+    const size_t *order_ptr)
 {
     size_t n = grid_ptr->n;
     if (0 == n) return;
@@ -326,7 +325,6 @@ void wlmaker_clip_grid_resolve(
         for (size_t k = 0; k < n; ++k) {
             grid_ptr->cells_ptr[order_ptr[k]] = (wlmaker_clip_cell_t){
                 .lane = 0, .slot = 1 + (int)k };
-            if (NULL != derived_ptr) derived_ptr[order_ptr[k]] = true;
         }
         if (NULL != placed_ptr) free(placed_ptr);
         if (NULL != stored_cells_ptr) free(stored_cells_ptr);
@@ -352,7 +350,6 @@ void wlmaker_clip_grid_resolve(
     // Searched among the placed ones only.
     for (size_t k = 0; k < n; ++k) {
         size_t i = order_ptr[k];
-        if (NULL != derived_ptr) derived_ptr[i] = !placed_ptr[i];
         if (placed_ptr[i]) continue;
         wlmaker_clip_cell_t c = { .lane = 0, .slot = 1 };
         bool found = false;
@@ -387,6 +384,21 @@ int wlmaker_clip_grid_max_lane(const wlmaker_clip_grid_t *grid_ptr)
         max = BS_MAX(max, grid_ptr->cells_ptr[i].lane);
     }
     return max;
+}
+
+/* ------------------------------------------------------------------------- */
+int wlmaker_clip_grid_overflow_lane(const wlmaker_clip_grid_t *grid_ptr)
+{
+    // Without an output there are no bounds. The Clip takes a slot itself.
+    if (0 >= grid_ptr->slots || grid_ptr->n < (size_t)grid_ptr->slots) return 0;
+    size_t overflow = grid_ptr->n - (size_t)(grid_ptr->slots - 1);
+    size_t needed = (overflow - 1) / (size_t)grid_ptr->slots + 1;
+    int lane = 0;
+    for (size_t i = 0; i < grid_ptr->n; ++i) {
+        int l = grid_ptr->cells_ptr[i].lane;
+        if (0 < l && (size_t)l <= needed) lane = BS_MAX(lane, l);
+    }
+    return lane;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -461,6 +473,7 @@ static void test_cell_parse(bs_test_t *test_ptr);
 static void test_geometry(bs_test_t *test_ptr);
 static void test_snap(bs_test_t *test_ptr);
 static void test_resolve(bs_test_t *test_ptr);
+static void test_overflow_lane(bs_test_t *test_ptr);
 static void test_free_cell(bs_test_t *test_ptr);
 static void test_column_end(bs_test_t *test_ptr);
 static void test_push(bs_test_t *test_ptr);
@@ -471,6 +484,7 @@ static const bs_test_case_t _wlmaker_clip_grid_test_cases[] = {
     { true, "geometry", test_geometry },
     { true, "snap", test_snap },
     { true, "resolve", test_resolve },
+    { true, "overflow_lane", test_overflow_lane },
     { true, "free_cell", test_free_cell },
     { true, "column_end", test_column_end },
     { true, "push", test_push },
@@ -734,16 +748,14 @@ void test_resolve(bs_test_t *test_ptr)
     // dock-app 2, launcher 1).
     wlmaker_clip_cell_t cells[4] = {};
     bool stored[4] = {};
-    bool derived[4] = {};
     size_t order[4] = { 0, 2, 1 };
     wlmaker_clip_grid_t g = { .n = 3, .cells_ptr = cells,
                               .lanes = 4, .slots = 6 };
-    wlmaker_clip_grid_resolve(&g, stored, order, derived);
+    wlmaker_clip_grid_resolve(&g, stored, order);
     BS_TEST_VERIFY_EQ(test_ptr, 0, cells[0].lane);
     BS_TEST_VERIFY_EQ(test_ptr, 1, cells[0].slot);
     BS_TEST_VERIFY_EQ(test_ptr, 2, cells[2].slot);
     BS_TEST_VERIFY_EQ(test_ptr, 3, cells[1].slot);
-    BS_TEST_VERIFY_TRUE(test_ptr, derived[0] && derived[1] && derived[2]);
 
     // Stored cells, with a hole and beside each other. One without: It gets
     // the first free slot of the column.
@@ -753,14 +765,12 @@ void test_resolve(bs_test_t *test_ptr)
     stored[3] = false;
     size_t order4[4] = { 0, 1, 2, 3 };
     g.n = 4;
-    wlmaker_clip_grid_resolve(&g, stored, order4, derived);
+    wlmaker_clip_grid_resolve(&g, stored, order4);
     BS_TEST_VERIFY_EQ(test_ptr, 3, cells[0].slot);
     BS_TEST_VERIFY_EQ(test_ptr, 1, cells[1].lane);
     BS_TEST_VERIFY_EQ(test_ptr, 2, cells[2].lane);
     BS_TEST_VERIFY_EQ(test_ptr, 0, cells[3].lane);
     BS_TEST_VERIFY_EQ(test_ptr, 1, cells[3].slot);
-    BS_TEST_VERIFY_FALSE(test_ptr, derived[0] || derived[1] || derived[2]);
-    BS_TEST_VERIFY_TRUE(test_ptr, derived[3]);
 
     // Two on the same cell (a hand-edited file), one on the Clip, one off
     // the output (a smaller screen now): The first keeps it, the others get
@@ -769,23 +779,57 @@ void test_resolve(bs_test_t *test_ptr)
     cells[1] = (wlmaker_clip_cell_t){ 1, 1 }; stored[1] = true;
     cells[2] = (wlmaker_clip_cell_t){ 0, 0 }; stored[2] = true;
     cells[3] = (wlmaker_clip_cell_t){ 9, 1 }; stored[3] = true;
-    wlmaker_clip_grid_resolve(&g, stored, order4, derived);
+    wlmaker_clip_grid_resolve(&g, stored, order4);
     BS_TEST_VERIFY_EQ(test_ptr, 1, cells[0].lane);
     BS_TEST_VERIFY_EQ(test_ptr, 1, cells[0].slot);
     BS_TEST_VERIFY_EQ(test_ptr, 0, cells[1].lane);
     BS_TEST_VERIFY_EQ(test_ptr, 1, cells[1].slot);
     BS_TEST_VERIFY_EQ(test_ptr, 2, cells[2].slot);
     BS_TEST_VERIFY_EQ(test_ptr, 3, cells[3].slot);
-    BS_TEST_VERIFY_TRUE(test_ptr, derived[1] && derived[2] && derived[3]);
 
     // More icons than fit: Past the column's end, each in its own cell.
     wlmaker_clip_grid_t tiny = { .n = 3, .cells_ptr = cells,
                                  .lanes = 1, .slots = 2 };
     memset(stored, 0, sizeof(stored));
-    wlmaker_clip_grid_resolve(&tiny, stored, order4, derived);
+    wlmaker_clip_grid_resolve(&tiny, stored, order4);
     BS_TEST_VERIFY_EQ(test_ptr, 1, cells[0].slot);
     BS_TEST_VERIFY_EQ(test_ptr, 2, cells[1].slot);
     BS_TEST_VERIFY_EQ(test_ptr, 3, cells[2].slot);
+}
+
+/* ------------------------------------------------------------------------- */
+/** The lanes kept for the icons the column has no room for. */
+void test_overflow_lane(bs_test_t *test_ptr)
+{
+    // Three slots, one of them the Clip's: The column holds two.
+    wlmaker_clip_cell_t cells[] = {
+        { 0, 1 }, { 0, 2 }, { 1, 0 }, { 1, 1 }, { 1, 2 }, { 2, 0 } };
+    wlmaker_clip_grid_t g = { .n = 2, .cells_ptr = cells,
+                              .lanes = 9, .slots = 3 };
+    BS_TEST_VERIFY_EQ(test_ptr, 0, wlmaker_clip_grid_overflow_lane(&g));
+    g.n = 3;
+    BS_TEST_VERIFY_EQ(test_ptr, 1, wlmaker_clip_grid_overflow_lane(&g));
+    g.n = 5;
+    BS_TEST_VERIFY_EQ(test_ptr, 1, wlmaker_clip_grid_overflow_lane(&g));
+    g.n = 6;
+    BS_TEST_VERIFY_EQ(test_ptr, 2, wlmaker_clip_grid_overflow_lane(&g));
+
+    // One dragged out of the column: Still more icons than it holds.
+    g.n = 4;
+    cells[0] = (wlmaker_clip_cell_t){ 5, 1 };
+    BS_TEST_VERIFY_EQ(test_ptr, 1, wlmaker_clip_grid_overflow_lane(&g));
+
+    // Put beside the column by hand, that has room for them: Not kept.
+    g.n = 2;
+    cells[0] = (wlmaker_clip_cell_t){ 1, 1 };
+    BS_TEST_VERIFY_EQ(test_ptr, 0, wlmaker_clip_grid_overflow_lane(&g));
+
+    // No icons, and no output.
+    g.n = 0;
+    BS_TEST_VERIFY_EQ(test_ptr, 0, wlmaker_clip_grid_overflow_lane(&g));
+    g.n = 6;
+    g.slots = 0;
+    BS_TEST_VERIFY_EQ(test_ptr, 0, wlmaker_clip_grid_overflow_lane(&g));
 }
 
 /* ------------------------------------------------------------------------- */

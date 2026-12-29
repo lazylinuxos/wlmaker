@@ -234,18 +234,23 @@ bool wlmaker_clip_grid_free_cell(
  * @param stored_ptr          For each icon: Whether its cell was stored.
  * @param order_ptr           The icons, in the column's order (a
  *                            permutation of 0 .. n-1).
- * @param derived_ptr         Set for each icon whose cell was not kept
- *                            (not stored, invalid, or off the output). May
- *                            be NULL.
  */
 void wlmaker_clip_grid_resolve(
     wlmaker_clip_grid_t *grid_ptr,
     const bool *stored_ptr,
-    const size_t *order_ptr,
-    bool *derived_ptr);
+    const size_t *order_ptr);
 
 /** @return The highest lane used, or -1 if there are no icons. */
 int wlmaker_clip_grid_max_lane(const wlmaker_clip_grid_t *grid_ptr);
+
+/**
+ * The lanes beside the column that the icons need because it cannot hold them
+ * all, whether their cells are stored or not.
+ *
+ * @return The highest of these lanes that has an icon, or 0 for none: The
+ *     column could hold them all, or they are further away.
+ */
+int wlmaker_clip_grid_overflow_lane(const wlmaker_clip_grid_t *grid_ptr);
 
 /** @return The highest slot used in `lane`, or 0 (the Clip's row). */
 int wlmaker_clip_grid_max_slot(const wlmaker_clip_grid_t *grid_ptr, int lane);
