@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="wlmaker_dock_control_unstable_v1">
+  <copyright>
+    Copyright 2026 Big WindowMaker contributors
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+  </copyright>
+
+  <interface name="zwlmaker_dock_control_v1" version="2">
+    <description summary="What is on the Dock and the Clip, and placing it">
+      For programs that manage dock-apps. The compositor sends what is on the
+      Dock, the Clip and the drawers when the object is created, and again
+      after each change: a place event for each place, an icon event for each
+      icon, then done.
+
+      Each request but destroy is answered by one result event, in order.
+
+      Since version 2, a dock-app that runs more than once has a name for each
+      copy: "name", then "name:2", "name:3" and so on. A copy that starts takes
+      the name that a put request waits for.
+    </description>
+
+    <enum name="place">
+      <entry name="clip" value="0"/>
+      <entry name="dock" value="1"/>
+      <entry name="drawer" value="2"/>
+    </enum>
+
+    <enum name="kind">
+      <entry name="dockapp" value="0"/>
+      <entry name="launcher" value="1"/>
+    </enum>
+
+    <enum name="code">
+      <entry name="ok" value="0" summary="done"/>
+      <entry name="waiting" value="1"
+             summary="not running yet: goes there when it starts"/>
+      <entry name="gone" value="2" summary="no such dock-app"/>
+      <entry name="full" value="3" summary="no room there"/>
+      <entry name="busy" value="4" summary="an icon is being dragged"/>
+    </enum>
+
+    <request name="destroy" type="destructor"/>
+
+    <request name="put">
+      <description summary="Puts a dock-app at a slot">
+        Moves the running dock-app to that slot, as dropping it there would:
+        the icons from there on make room. One that is not running goes there
+        once it starts.
+
+        On the Clip, slots count from it along its edge, and lanes away from
+        that edge; both start at 0, where the Clip is. The Dock has lane 0
+        only. With a slot of -1, the first free one is taken.
+      </description>
+      <arg name="name" type="string" summary="as in the icon event"/>
+      <arg name="place" type="uint" enum="place" summary="clip or dock"/>
+      <arg name="lane" type="int"/>
+      <arg name="slot" type="int"/>
+    </request>
+
+    <request name="remove">
+      <description summary="Removes a dock-app">
+        As dropping it off the docks: it ends, and does not start with the
+        session again. One that waits to start is forgotten.
+      </description>
+      <arg name="name" type="string" summary="as in the icon event"/>
+    </request>
+
+    <event name="place">
+      <description summary="A place there is"/>
+      <arg name="place" type="uint" enum="place"/>
+    </event>
+
+    <event name="icon">
+      <description summary="An icon"/>
+      <arg name="place" type="uint" enum="place"/>
+      <arg name="lane" type="int" summary="of a drawer: which one"/>
+      <arg name="slot" type="int"/>
+      <arg name="kind" type="uint" enum="kind"/>
+      <arg name="name" type="string"
+           summary="the dock-app's name, or the launcher's text"/>
+      <arg name="pid" type="uint" summary="of the dock-app; 0 if unknown"/>
+    </event>
+
+    <event name="done">
+      <description summary="All places and icons were sent"/>
+    </event>
+
+    <event name="result">
+      <description summary="Answers a request"/>
+      <arg name="code" type="uint" enum="code"/>
+    </event>
+  </interface>
+</protocol>

@@ -108,6 +108,12 @@ bool wlmaker_menu_item_bind_action(
 /** Unit test set. */
 extern const bs_test_set_t   wlmaker_action_item_test_set;
 
+/**
+ * Shows with each item the keys now bound to its action. To be called when
+ * the bindings of @ref wlmaker_server_t::action_handle_ptr changed.
+ */
+void wlmaker_action_items_update_shortcuts(void);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

@@ -52,6 +52,9 @@ static bool _wlmtk_element_keyboard_sym(
     uint32_t modifiers);
 static void _wlmtk_element_layout(wlmtk_element_t *element_ptr);
 
+static void _wlmtk_element_update_enabled(wlmtk_element_t *element_ptr);
+static void _wlmtk_element_apply_clip(wlmtk_element_t *element_ptr);
+
 static void handle_wlr_scene_node_destroy(
     struct wl_listener *listener_ptr,
     void *data_ptr);
@@ -128,6 +131,9 @@ wlmtk_element_vmt_t wlmtk_element_extend(
     if (NULL != element_vmt_ptr->layout) {
         element_ptr->vmt.layout = element_vmt_ptr->layout;
     }
+    if (NULL != element_vmt_ptr->apply_clip) {
+        element_ptr->vmt.apply_clip = element_vmt_ptr->apply_clip;
+    }
 
     return orig_vmt;
 }
@@ -189,8 +195,17 @@ void wlmtk_element_attach_to_scene_graph(
     if (NULL == element_ptr->wlr_scene_node_ptr) {
         struct wlr_scene_node *n = element_ptr->vmt.create_scene_node(
             element_ptr, parent_wlr_scene_tree_ptr);
-        if (NULL == n) return;
-        wlmtk_element_set_wlr_scene_node(element_ptr, n);
+        wlmtk_util_connect_listener_signal(
+            &element_ptr->wlr_scene_node_ptr->events.destroy,
+            &element_ptr->wlr_scene_node_destroy_listener,
+            handle_wlr_scene_node_destroy);
+        wlr_scene_node_set_enabled(element_ptr->wlr_scene_node_ptr,
+                                   element_ptr->visible);
+        wlr_scene_node_set_position(element_ptr->wlr_scene_node_ptr,
+                                    element_ptr->x,
+                                    element_ptr->y);
+        wlmtk_element_update_clip(element_ptr);
+        _wlmtk_element_apply_clip(element_ptr);
         return;
     }
 
@@ -202,25 +217,7 @@ void wlmtk_element_attach_to_scene_graph(
 
     wlr_scene_node_reparent(element_ptr->wlr_scene_node_ptr,
                             parent_wlr_scene_tree_ptr);
-}
-
-/* ------------------------------------------------------------------------- */
-void wlmtk_element_set_wlr_scene_node(
-    wlmtk_element_t *element_ptr,
-    struct wlr_scene_node *wlr_scene_node_ptr)
-{
-    BS_ASSERT(NULL == element_ptr->wlr_scene_node_ptr);
-
-    element_ptr->wlr_scene_node_ptr = wlr_scene_node_ptr;
-    wlmtk_util_connect_listener_signal(
-        &element_ptr->wlr_scene_node_ptr->events.destroy,
-        &element_ptr->wlr_scene_node_destroy_listener,
-        handle_wlr_scene_node_destroy);
-    wlr_scene_node_set_enabled(element_ptr->wlr_scene_node_ptr,
-                               element_ptr->visible);
-    wlr_scene_node_set_position(element_ptr->wlr_scene_node_ptr,
-                                element_ptr->x,
-                                element_ptr->y);
+    wlmtk_element_update_clip(element_ptr);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -231,12 +228,7 @@ void wlmtk_element_set_visible(wlmtk_element_t *element_ptr, bool visible)
 
     element_ptr->visible = visible;
     if (NULL != element_ptr->wlr_scene_node_ptr) {
-        wlr_scene_node_set_enabled(element_ptr->wlr_scene_node_ptr, visible);
-    }
-
-    if (!visible) {
-        wlmtk_element_pointer_blur(element_ptr);
-        wlmtk_element_keyboard_blur(element_ptr);
+        _wlmtk_element_update_enabled(element_ptr);
     }
 
     wlmtk_element_invalidate_parent_layout(element_ptr);
@@ -259,12 +251,33 @@ void wlmtk_element_get_position(
 {
     // The node may have been moved without us noticing... update it.
     if (NULL != element_ptr->wlr_scene_node_ptr) {
-        element_ptr->x = element_ptr->wlr_scene_node_ptr->x;
-        element_ptr->y = element_ptr->wlr_scene_node_ptr->y;
+        element_ptr->x =
+            element_ptr->wlr_scene_node_ptr->x - element_ptr->clip_x;
+        element_ptr->y =
+            element_ptr->wlr_scene_node_ptr->y - element_ptr->clip_y;
     }
 
     if (NULL != x_ptr) *x_ptr = element_ptr->x;
     if (NULL != y_ptr) *y_ptr = element_ptr->y;
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmtk_element_get_absolute_position(
+    wlmtk_element_t *element_ptr,
+    int *x_ptr,
+    int *y_ptr)
+{
+    int x = 0, y = 0;
+    while (NULL != element_ptr) {
+        int ex, ey;
+        wlmtk_element_get_position(element_ptr, &ex, &ey);
+        x += ex;
+        y += ey;
+        element_ptr = NULL != element_ptr->parent_container_ptr ?
+            &element_ptr->parent_container_ptr->super_element : NULL;
+    }
+    if (NULL != x_ptr) *x_ptr = x;
+    if (NULL != y_ptr) *y_ptr = y;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -274,15 +287,87 @@ void wlmtk_element_set_position(
     int y)
 {
     if (NULL != element_ptr->wlr_scene_node_ptr) {
-        wlr_scene_node_set_position(element_ptr->wlr_scene_node_ptr, x, y);
+        wlr_scene_node_set_position(
+            element_ptr->wlr_scene_node_ptr,
+            x + element_ptr->clip_x,
+            y + element_ptr->clip_y);
     }
 
     // Optimization clause: Can leave here, if coordinates didn't change.
     if (element_ptr->x == x && element_ptr->y == y) return;
     element_ptr->x = x;
     element_ptr->y = y;
+    wlmtk_element_update_clip(element_ptr);
 
     wlmtk_element_invalidate_parent_layout(element_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmtk_element_set_clip(
+    wlmtk_element_t *element_ptr,
+    const struct wlr_box *clip_ptr)
+{
+    element_ptr->own_clipped = NULL != clip_ptr;
+    if (NULL != clip_ptr) element_ptr->own_clip = *clip_ptr;
+    wlmtk_element_update_clip(element_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmtk_element_update_clip(wlmtk_element_t *element_ptr)
+{
+    bool clipped = element_ptr->own_clipped;
+    struct wlr_box clip = clipped ? element_ptr->own_clip : (struct wlr_box){};
+
+    wlmtk_container_t *parent_ptr = element_ptr->parent_container_ptr;
+    if (NULL != parent_ptr && parent_ptr->super_element.clipped &&
+        !element_ptr->ignore_parent_clip) {
+        struct wlr_box parent_clip = parent_ptr->super_element.clip;
+        parent_clip.x -= element_ptr->x;
+        parent_clip.y -= element_ptr->y;
+        if (!clipped) {
+            clip = parent_clip;
+        } else if (!wlr_box_intersection(&clip, &clip, &parent_clip)) {
+            clip = (struct wlr_box){};
+        }
+        clipped = true;
+    }
+
+    if (element_ptr->clipped == clipped &&
+        wlr_box_equal(&element_ptr->clip, &clip)) return;
+    element_ptr->clipped = clipped;
+    element_ptr->clip = clip;
+    _wlmtk_element_apply_clip(element_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+struct wlr_box wlmtk_element_clip_leaf(
+    wlmtk_element_t *element_ptr,
+    int width,
+    int height)
+{
+    struct wlr_box box = { .width = width, .height = height };
+    bool away = element_ptr->clipped &&
+        !wlr_box_intersection(&box, &box, &element_ptr->clip);
+    if (away) box = (struct wlr_box){ .width = width, .height = height };
+    wlmtk_element_set_clipped_away(element_ptr, away);
+    int x, y;
+    wlmtk_element_get_position(element_ptr, &x, &y);
+    element_ptr->clip_x = box.x;
+    element_ptr->clip_y = box.y;
+    if (NULL != element_ptr->wlr_scene_node_ptr) {
+        wlr_scene_node_set_position(
+            element_ptr->wlr_scene_node_ptr, x + box.x, y + box.y);
+    }
+    return box;
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmtk_element_set_clipped_away(
+    wlmtk_element_t *element_ptr,
+    bool clipped_away)
+{
+    element_ptr->clipped_away = clipped_away;
+    _wlmtk_element_update_enabled(element_ptr);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -293,10 +378,17 @@ bool wlmtk_element_pointer_motion(
     element_ptr->last_pointer_motion_event = *motion_event_ptr;
 
     if (NULL == element_ptr->vmt.pointer_accepts_motion) return false;
-    if (!element_ptr->visible) return false;
 
-    bool inside = BS_ASSERT_NOTNULL(element_ptr->vmt.pointer_accepts_motion)(
-        element_ptr, motion_event_ptr);
+    // Clipped away: Not under the pointer. A grab (eg. selecting text, with
+    // the button held) goes on, though.
+    bool hidden = element_ptr->clipped &&
+        wlr_box_empty(&element_ptr->clip) &&
+        (NULL == element_ptr->parent_container_ptr ||
+         element_ptr->parent_container_ptr->pointer_grab_element_ptr !=
+         element_ptr);
+    bool inside = element_ptr->visible && !hidden &&
+        BS_ASSERT_NOTNULL(element_ptr->vmt.pointer_accepts_motion)(
+            element_ptr, motion_event_ptr);
 
     if (inside) {
         if (wlmtk_element_pointer_focus(element_ptr, motion_event_ptr)) {
@@ -379,6 +471,28 @@ void wlmtk_element_pointer_grab_cancel(
 }
 
 /* == Local (static) methods =============================================== */
+
+/* ------------------------------------------------------------------------- */
+/** Enables the scene node, if the element is visible and not clipped away. */
+void _wlmtk_element_update_enabled(wlmtk_element_t *element_ptr)
+{
+    if (NULL == element_ptr->wlr_scene_node_ptr) return;
+    wlr_scene_node_set_enabled(
+        element_ptr->wlr_scene_node_ptr,
+        element_ptr->visible &&
+        !element_ptr->clipped_away &&
+        (!element_ptr->clipped || !wlr_box_empty(&element_ptr->clip)));
+}
+
+/* ------------------------------------------------------------------------- */
+/** Has the element draw what its clip shows. */
+void _wlmtk_element_apply_clip(wlmtk_element_t *element_ptr)
+{
+    _wlmtk_element_update_enabled(element_ptr);
+    if (NULL != element_ptr->vmt.apply_clip) {
+        element_ptr->vmt.apply_clip(element_ptr);
+    }
+}
 
 /* ------------------------------------------------------------------------- */
 /** Does nothing, returns false. */

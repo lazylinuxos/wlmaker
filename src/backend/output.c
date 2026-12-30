@@ -62,8 +62,23 @@ struct _wlmbe_output_t {
     struct wlr_scene          *wlr_scene_ptr;
     /** This output's configuration. */
     wlmbe_output_config_t     *output_config_ptr;
+    /** The accessibility zoom. */
+    wlmbe_zoom_t              *zoom_ptr;
+    /** This output's state of the zoom. */
+    wlmbe_zoom_output_t       zoom_output;
+    /** The list this output is a member of, through `dlnode`. Or NULL. */
+    bs_dllist_t               *dllist_ptr;
 };
 
+static struct wlr_output_mode *_wlmbe_output_find_mode(
+    struct wlr_output *wlr_output_ptr,
+    const wlmbe_output_config_mode_t *config_mode_ptr);
+static void _wlmbe_output_state_set_attributes(
+    wlmbe_output_t *output_ptr,
+    struct wlr_output_state *state_ptr,
+    const wlmbe_output_config_attributes_t *attr_ptr,
+    int width,
+    int height);
 static void _wlmbe_output_handle_destroy(
     struct wl_listener *listener_ptr,
     void *data_ptr);
@@ -76,6 +91,17 @@ static void _wlmbe_output_handle_request_state(
 
 /* == Data ================================================================= */
 
+static void _wlmbe_output_test_configured_mode(bs_test_t *test_ptr);
+
+/** Unit test cases. */
+static const bs_test_case_t _wlmbe_output_test_cases[] = {
+    { 1, "configured_mode", _wlmbe_output_test_configured_mode },
+    BS_TEST_CASE_SENTINEL()
+};
+
+const bs_test_set_t wlmbe_output_test_set = BS_TEST_SET(
+    true, "output", _wlmbe_output_test_cases);
+
 /* == Exported methods ===================================================== */
 
 /* ------------------------------------------------------------------------- */
@@ -84,6 +110,7 @@ wlmbe_output_t *wlmbe_output_create(
     struct wlr_allocator *wlr_allocator_ptr,
     struct wlr_renderer *wlr_renderer_ptr,
     struct wlr_scene *wlr_scene_ptr,
+    wlmbe_zoom_t *zoom_ptr,
     wlmbe_output_config_t *config_ptr,
     int width,
     int height)
@@ -93,6 +120,7 @@ wlmbe_output_t *wlmbe_output_create(
     output_ptr->wlr_output_ptr = wlr_output_ptr;
     output_ptr->wlr_scene_ptr = wlr_scene_ptr;
     output_ptr->output_config_ptr = config_ptr;
+    output_ptr->zoom_ptr = zoom_ptr;
     output_ptr->wlr_output_ptr->data = output_ptr;
 
     output_ptr->description_ptr = bs_strdupf(
@@ -137,47 +165,11 @@ wlmbe_output_t *wlmbe_output_create(
     struct wlr_output_state state;
     wlr_output_state_init(&state);
     wlr_output_state_set_enabled(&state, attr_ptr->enabled);
-    wlr_output_state_set_scale(&state, BS_MAX(1.0, attr_ptr->scale));
-
-    // Issue #97: Found that X11 and transformations do not translate
-    // cursor coordinates well. Force it to 'Normal'.
-    enum wl_output_transform transformation =
-        attr_ptr->transformation;
-    if (wlr_output_is_x11(wlr_output_ptr) &&
-        transformation != WL_OUTPUT_TRANSFORM_NORMAL) {
-        bs_log(BS_WARNING, "X11 backend: Transformation changed to 'Normal'.");
-        transformation = WL_OUTPUT_TRANSFORM_NORMAL;
-    }
-    wlr_output_state_set_transform(&state, transformation);
-
-    // Set modes for backends that have them.
-    if (attr_ptr->has_mode) {
-        wlr_output_state_set_custom_mode(
-            &state,
-            attr_ptr->mode.width,
-            attr_ptr->mode.height,
-            attr_ptr->mode.refresh);
-    } else {
-        if (!wl_list_empty(&output_ptr->wlr_output_ptr->modes)) {
-            struct wlr_output_mode *mode_ptr = wlr_output_preferred_mode(
-                output_ptr->wlr_output_ptr);
-            bs_log(BS_INFO, "Setting mode %dx%d @ %.2fHz",
-                   mode_ptr->width, mode_ptr->height, 1e-3 * mode_ptr->refresh);
-            wlr_output_state_set_mode(&state, mode_ptr);
-        } else {
-            bs_log(BS_INFO, "No modes available on %s",
-                   output_ptr->wlr_output_ptr->name);
-        }
-    }
-
-    if ((wlr_output_is_x11(wlr_output_ptr) ||
-         wlr_output_is_wl(wlr_output_ptr))
-        && 0 < width && 0 < height) {
-        bs_log(BS_INFO, "Overriding output dimensions to %"PRIu32"x%"PRIu32,
-               width, height);
-        wlr_output_state_set_custom_mode(
-            &state, width, height, 0);
-    }
+    // An output configured as disabled is created, but not enabled: It stays
+    // listed for output management clients, which can enable it again.
+    // wlroots refuses mode, scale or transform on a disabled output.
+    if (attr_ptr->enabled) _wlmbe_output_state_set_attributes(
+            output_ptr, &state, attr_ptr, width, height);
 
     if (!wlr_output_test_state(output_ptr->wlr_output_ptr, &state)) {
         bs_log(BS_ERROR, "Failed wlr_output_test_state() on %s",
@@ -208,6 +200,7 @@ void wlmbe_output_destroy(wlmbe_output_t *output_ptr)
     }
 
     _wlmbe_output_handle_destroy(&output_ptr->output_destroy_listener, NULL);
+    wlmbe_output_set_list(output_ptr, NULL);
 
     if (NULL != output_ptr->description_ptr) {
         free(output_ptr->description_ptr);
@@ -249,6 +242,18 @@ void wlmbe_output_update_attributes(
 }
 
 /* ------------------------------------------------------------------------- */
+void wlmbe_output_set_list(wlmbe_output_t *output_ptr, bs_dllist_t *dllist_ptr)
+{
+    if (NULL != output_ptr->dllist_ptr) {
+        bs_dllist_remove(output_ptr->dllist_ptr, &output_ptr->dlnode);
+    }
+    output_ptr->dllist_ptr = dllist_ptr;
+    if (NULL != output_ptr->dllist_ptr) {
+        bs_dllist_push_back(output_ptr->dllist_ptr, &output_ptr->dlnode);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
 bs_dllist_node_t *wlmbe_dlnode_from_output(wlmbe_output_t *output_ptr)
 {
     return &output_ptr->dlnode;
@@ -265,14 +270,114 @@ wlmbe_output_t *wlmbe_output_from_dlnode(bs_dllist_node_t *dlnode_ptr)
 
 /* ------------------------------------------------------------------------- */
 /**
+ * Finds the output's own mode for the configured size and refresh rate.
+ *
+ * @param wlr_output_ptr
+ * @param config_mode_ptr
+ *
+ * @return The mode, or NULL if the output does not list it.
+ */
+struct wlr_output_mode *_wlmbe_output_find_mode(
+    struct wlr_output *wlr_output_ptr,
+    const wlmbe_output_config_mode_t *config_mode_ptr)
+{
+    struct wlr_output_mode *mode_ptr;
+    wl_list_for_each(mode_ptr, &wlr_output_ptr->modes, link) {
+        // A refresh rate read from a plist may be off by one mHz.
+        if (mode_ptr->width == config_mode_ptr->width &&
+            mode_ptr->height == config_mode_ptr->height &&
+            1 >= llabs((int64_t)mode_ptr->refresh -
+                       config_mode_ptr->refresh)) return mode_ptr;
+    }
+    return NULL;
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * Sets mode, scale and transformation from the configured attributes.
+ *
+ * @param output_ptr
+ * @param state_ptr
+ * @param attr_ptr
+ * @param width               Overrides the width, for windowed backends.
+ * @param height              Overrides the height, for windowed backends.
+ */
+void _wlmbe_output_state_set_attributes(
+    wlmbe_output_t *output_ptr,
+    struct wlr_output_state *state_ptr,
+    const wlmbe_output_config_attributes_t *attr_ptr,
+    int width,
+    int height)
+{
+    struct wlr_output *wlr_output_ptr = output_ptr->wlr_output_ptr;
+    wlr_output_state_set_scale(state_ptr, BS_MAX(1.0, attr_ptr->scale));
+
+    // Issue #97: Found that X11 and transformations do not translate
+    // cursor coordinates well. Force it to 'Normal'.
+    enum wl_output_transform transformation =
+        attr_ptr->transformation;
+    if (wlr_output_is_x11(wlr_output_ptr) &&
+        transformation != WL_OUTPUT_TRANSFORM_NORMAL) {
+        bs_log(BS_WARNING, "X11 backend: Transformation changed to 'Normal'.");
+        transformation = WL_OUTPUT_TRANSFORM_NORMAL;
+    }
+    wlr_output_state_set_transform(state_ptr, transformation);
+
+    // Set modes for backends that have them.
+    if (attr_ptr->has_mode) {
+        // For a custom mode, the DRM backend computes CVT timings. These can
+        // need a higher pixel clock than the link permits, where the output's
+        // own mode of the same size and refresh rate fits.
+        struct wlr_output_mode *mode_ptr = _wlmbe_output_find_mode(
+            wlr_output_ptr, &attr_ptr->mode);
+        if (NULL != mode_ptr) {
+            wlr_output_state_set_mode(state_ptr, mode_ptr);
+        } else {
+            wlr_output_state_set_custom_mode(
+                state_ptr,
+                attr_ptr->mode.width,
+                attr_ptr->mode.height,
+                attr_ptr->mode.refresh);
+        }
+    } else {
+        if (!wl_list_empty(&wlr_output_ptr->modes)) {
+            struct wlr_output_mode *mode_ptr = wlr_output_preferred_mode(
+                wlr_output_ptr);
+            bs_log(BS_INFO, "Setting mode %dx%d @ %.2fHz",
+                   mode_ptr->width, mode_ptr->height, 1e-3 * mode_ptr->refresh);
+            wlr_output_state_set_mode(state_ptr, mode_ptr);
+        } else {
+            bs_log(BS_INFO, "No modes available on %s",
+                   wlr_output_ptr->name);
+        }
+    }
+
+    if ((wlr_output_is_x11(wlr_output_ptr) ||
+         wlr_output_is_wl(wlr_output_ptr))
+        && 0 < width && 0 < height) {
+        bs_log(BS_INFO, "Overriding output dimensions to %"PRIu32"x%"PRIu32,
+               width, height);
+        wlr_output_state_set_custom_mode(
+            state_ptr, width, height, 0);
+    }
+}
+
+
+/* ------------------------------------------------------------------------- */
+/**
  * Event handler for the `destroy` signal raised by `wlr_output`.
  *
+ * When raised by `wlr_output` (the output got unplugged, or the backend shut
+ * down), the output also leaves its list and is freed: Nothing refers to it
+ * any longer. Called with a NULL `data_ptr` from @ref wlmbe_output_destroy,
+ * which frees it itself.
+ *
  * @param listener_ptr
- * @param data_ptr
+ * @param data_ptr            The `struct wlr_output`, or NULL.
  */
 void _wlmbe_output_handle_destroy(
     struct wl_listener *listener_ptr,
-    __UNUSED__ void *data_ptr)
+    void *data_ptr)
 {
     wlmbe_output_t *output_ptr = BS_CONTAINER_OF(
         listener_ptr, wlmbe_output_t, output_destroy_listener);
@@ -280,7 +385,12 @@ void _wlmbe_output_handle_destroy(
     wlmtk_util_disconnect_listener(&output_ptr->output_request_state_listener);
     wlmtk_util_disconnect_listener(&output_ptr->output_frame_listener);
     wlmtk_util_disconnect_listener(&output_ptr->output_destroy_listener);
+    wlmbe_zoom_output_fini(&output_ptr->zoom_output, output_ptr->wlr_output_ptr);
     output_ptr->wlr_output_ptr = NULL;
+
+    if (NULL != data_ptr) {
+        wlmbe_output_destroy(output_ptr);
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -300,7 +410,13 @@ void _wlmbe_output_handle_frame(
     struct wlr_scene_output *wlr_scene_output_ptr = wlr_scene_get_scene_output(
         output_ptr->wlr_scene_ptr,
         output_ptr->wlr_output_ptr);
-    wlr_scene_output_commit(wlr_scene_output_ptr, NULL);
+    // While zoomed, the zoom renders and commits the (magnified) frame.
+    if (NULL == output_ptr->zoom_ptr ||
+        !wlmbe_zoom_output_frame(output_ptr->zoom_ptr,
+                                 &output_ptr->zoom_output,
+                                 wlr_scene_output_ptr)) {
+        wlr_scene_output_commit(wlr_scene_output_ptr, NULL);
+    }
 
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
@@ -328,6 +444,60 @@ void _wlmbe_output_handle_request_state(
     } else {
         bs_log(BS_WARNING, "Failed wlr_output_commit_state('%s', %p)",
                output_ptr->wlr_output_ptr->name, event_ptr->state);
+    }
+}
+
+/* == Unit tests =========================================================== */
+
+/* ------------------------------------------------------------------------- */
+/** A configured mode uses the output's own mode, if it has that one. */
+void _wlmbe_output_test_configured_mode(bs_test_t *test_ptr)
+{
+    struct wlr_output wlr_output = {};
+    wl_list_init(&wlr_output.modes);
+    struct wlr_output_mode modes[] = {
+        { .width = 3440, .height = 1440, .refresh = 84957, .preferred = true },
+        { .width = 3440, .height = 1440, .refresh = 49953 },
+        { .width = 2560, .height = 1440, .refresh = 49953 },
+    };
+    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); ++i) {
+        wl_list_insert(wlr_output.modes.prev, &modes[i].link);
+    }
+    wlmbe_output_t output = { .wlr_output_ptr = &wlr_output };
+
+    const struct {
+        wlmbe_output_config_mode_t mode;
+        struct wlr_output_mode *expected_ptr;
+    } cases[] = {
+        { { 3440, 1440, 84957 }, &modes[0] },
+        { { 3440, 1440, 49953 }, &modes[1] },
+        { { 3440, 1440, 49952 }, &modes[1] },
+        { { 2560, 1440, 49953 }, &modes[2] },
+        { { 3440, 1440, 60000 }, NULL },
+        { { 1920, 1080, 49953 }, NULL },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        wlmbe_output_config_attributes_t attributes = {
+            .scale = 1.0, .has_mode = true, .mode = cases[i].mode
+        };
+        struct wlr_output_state state;
+        wlr_output_state_init(&state);
+        _wlmbe_output_state_set_attributes(&output, &state, &attributes, 0, 0);
+        if (NULL != cases[i].expected_ptr) {
+            BS_TEST_VERIFY_EQ(
+                test_ptr, WLR_OUTPUT_STATE_MODE_FIXED, state.mode_type);
+            BS_TEST_VERIFY_EQ(test_ptr, cases[i].expected_ptr, state.mode);
+        } else {
+            BS_TEST_VERIFY_EQ(
+                test_ptr, WLR_OUTPUT_STATE_MODE_CUSTOM, state.mode_type);
+            BS_TEST_VERIFY_EQ(
+                test_ptr, cases[i].mode.width, state.custom_mode.width);
+            BS_TEST_VERIFY_EQ(
+                test_ptr, cases[i].mode.height, state.custom_mode.height);
+            BS_TEST_VERIFY_EQ(
+                test_ptr, cases[i].mode.refresh, state.custom_mode.refresh);
+        }
+        wlr_output_state_finish(&state);
     }
 }
 

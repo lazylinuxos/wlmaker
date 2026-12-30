@@ -182,6 +182,13 @@ struct _wlmtk_element_vmt_t {
      * @param element_ptr
      */
     void (*layout)(wlmtk_element_t *element_ptr);
+    /**
+     * Applies @ref wlmtk_element_t::clip to what the element draws. Called
+     * when the clip changed, or the scene node was created.
+     *
+     * @param element_ptr
+     */
+    void (*apply_clip)(wlmtk_element_t *element_ptr);
 };
 
 /** State of an element. */
@@ -223,7 +230,31 @@ struct _wlmtk_element_t {
 
     /** Whether the element is visible (drawn, when part of a scene graph). */
     bool                      visible;
+    /**
+     * Whether the element only holds a place in a @ref wlmtk_box_t, eg. an
+     * empty tile of a dock: No margin is drawn between two of these.
+     */
+    bool                      placeholder;
 
+    /** Whether @ref wlmtk_element_t::clip applies. */
+    bool                      clipped;
+    /**
+     * The part that is shown, relative to the element's position: Its own
+     * clip (@ref wlmtk_element_set_clip) within the parent's.
+     */
+    struct wlr_box            clip;
+    /** Whether @ref wlmtk_element_t::own_clip was set. */
+    bool                      own_clipped;
+    /** See @ref wlmtk_element_set_clip. */
+    struct wlr_box            own_clip;
+    /** Not clipped along with the parent (menus, popups). */
+    bool                      ignore_parent_clip;
+    /** Offset of the scene node from the position, from the clipping. */
+    int                       clip_x;
+    /** See @ref wlmtk_element_t::clip_x. */
+    int                       clip_y;
+    /** The clip is not empty, but shows nothing of the element. */
+    bool                      clipped_away;
     /** Whether the pointer is currently within the element's bounds. */
     bool                      pointer_inside;
 
@@ -325,6 +356,62 @@ void wlmtk_element_set_wlr_scene_node(
  */
 void wlmtk_element_set_visible(wlmtk_element_t *element_ptr, bool visible);
 
+/**
+ * Shows only the part of the element within `clip_ptr`: That part is drawn,
+ * and takes the pointer. Dimensions and visibility stay as they are. An empty
+ * box hides the element without unmapping or minimizing anything.
+ *
+ * @param element_ptr
+ * @param clip_ptr            Relative to the element's position. NULL: All.
+ */
+void wlmtk_element_set_clip(
+    wlmtk_element_t *element_ptr,
+    const struct wlr_box *clip_ptr);
+
+/**
+ * Computes @ref wlmtk_element_t::clip again, and applies it if it changed. A
+ * container calls this for its elements when its own clip changed.
+ *
+ * @param element_ptr
+ */
+void wlmtk_element_update_clip(wlmtk_element_t *element_ptr);
+
+/** @return Whether the position, relative to the element, is clipped away. */
+static inline bool wlmtk_element_clips_point(
+    const wlmtk_element_t *element_ptr,
+    double x,
+    double y)
+{
+    return element_ptr->clipped &&
+        !wlr_box_contains_point(&element_ptr->clip, x, y);
+}
+
+/**
+ * For leaf elements drawn from one scene node, when applying a clip: Computes
+ * the box to draw, and moves the node to its top left corner.
+ *
+ * @param element_ptr
+ * @param width               Size of the element, when not clipped.
+ * @param height
+ *
+ * @return The part to draw, relative to the element's position.
+ */
+struct wlr_box wlmtk_element_clip_leaf(
+    wlmtk_element_t *element_ptr,
+    int width,
+    int height);
+
+/**
+ * For elements with a scene node, when applying a clip: Has the node disabled
+ * while the clip shows nothing of it.
+ *
+ * @param element_ptr
+ * @param clipped_away
+ */
+void wlmtk_element_set_clipped_away(
+    wlmtk_element_t *element_ptr,
+    bool clipped_away);
+
 /** Calls @ref wlmtk_container_invalidate_layout on the parent container. */
 void wlmtk_element_invalidate_parent_layout(wlmtk_element_t *element_ptr);
 
@@ -336,6 +423,20 @@ void wlmtk_element_invalidate_parent_layout(wlmtk_element_t *element_ptr);
  * @param y_ptr               Optional, may be NULL.
  */
 void wlmtk_element_get_position(
+    wlmtk_element_t *element_ptr,
+    int *x_ptr,
+    int *y_ptr);
+
+/**
+ * Gets the position of the element relative to its top-most container: The
+ * sum of the positions of the element and of all its parents. For elements
+ * of the compositor's scene, these are layout coordinates.
+ *
+ * @param element_ptr
+ * @param x_ptr               Optional, may be NULL.
+ * @param y_ptr               Optional, may be NULL.
+ */
+void wlmtk_element_get_absolute_position(
     wlmtk_element_t *element_ptr,
     int *x_ptr,
     int *y_ptr);

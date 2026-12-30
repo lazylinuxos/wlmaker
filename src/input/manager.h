@@ -37,6 +37,7 @@
 
 struct wl_display;
 struct wlr_backend;
+struct wlr_keyboard;
 struct wlr_output_layout;
 struct wlr_seat;
 struct xkb_keymap;
@@ -46,6 +47,7 @@ extern "C" {
 #endif  // __cplusplus
 
 struct wlmim_cursor_style;
+struct wlr_buffer;
 
 /** Forward declaration. */
 typedef struct _wlmim_t wlmim_t;
@@ -95,6 +97,8 @@ struct wlmim_keybinding_combo {
     xkb_keysym_t              keysym;
     /** Whether to ignore case when matching. */
     bool                      ignore_case;
+    /** Whether the callback runs repeatedly, while the key is held. */
+    bool                      repeat;
 };
 
 /**
@@ -104,6 +108,76 @@ struct wlmim_keybinding_combo {
  *
  * @return true if the key can be considered "consumed".
  */
+struct wlr_pointer_axis_event;
+
+/**
+ * Filter for axis events (wheel, touchpad scrolling).
+ *
+ * @param ud_ptr
+ * @param wlr_pointer_axis_event_ptr
+ * @param modifiers           The keyboard modifiers currently held.
+ *
+ * @return true if the event was consumed: It is not passed on to clients.
+ */
+typedef bool (*wlmim_axis_filter_t)(
+    void *ud_ptr,
+    const struct wlr_pointer_axis_event *wlr_pointer_axis_event_ptr,
+    uint32_t modifiers);
+
+struct wlr_pointer_button_event;
+
+/**
+ * Filter for button events: Runs before the toolkit and clients.
+ *
+ * @param ud_ptr
+ * @param wlr_pointer_button_event_ptr
+ * @param modifiers           The keyboard modifiers currently held.
+ *
+ * @return true if the event was consumed: It is not passed on.
+ */
+typedef bool (*wlmim_button_filter_t)(
+    void *ud_ptr,
+    const struct wlr_pointer_button_event *wlr_pointer_button_event_ptr,
+    uint32_t modifiers);
+
+/** Phase of a swipe. */
+typedef enum {
+    WLMIM_SWIPE_BEGIN,
+    WLMIM_SWIPE_UPDATE,
+    WLMIM_SWIPE_END,
+} wlmim_swipe_phase_t;
+
+/** A swipe on a touchpad, or a drag with the middle button and a modifier. */
+typedef struct {
+    /** Phase. */
+    wlmim_swipe_phase_t       phase;
+    /** Number of fingers. 0 for a drag with the button. */
+    uint32_t                  fingers;
+    /** At the beginning: The keyboard modifiers held. */
+    uint32_t                  modifiers;
+    /** Time of the event. */
+    uint32_t                  time_msec;
+    /** For an update: Motion since the last event, in pixels. */
+    double                    dx;
+    /** See @ref wlmim_swipe_t::dx. */
+    double                    dy;
+    /** At the end: It was cancelled. */
+    bool                      cancelled;
+} wlmim_swipe_t;
+
+/**
+ * Filter for swipes.
+ *
+ * @param ud_ptr
+ * @param swipe_ptr
+ *
+ * @return At the beginning: Whether to consume the whole swipe. Clients then
+ *     do not see it. Not used for the other phases.
+ */
+typedef bool (*wlmim_swipe_filter_t)(
+    void *ud_ptr,
+    const wlmim_swipe_t *swipe_ptr);
+
 typedef bool (*wlmim_keybinding_callback_t)(
     const struct wlmim_keybinding_combo *kc);
 
@@ -154,8 +228,113 @@ bool wlmim_set_style(
     wlmim_t *input_manager_ptr,
     const struct wlmim_cursor_style *style_ptr);
 
+/**
+ * Sets the filter for axis events. There is one filter; this replaces it.
+ *
+ * @param input_manager_ptr
+ * @param filter              The filter, or NULL to clear it.
+ * @param ud_ptr              Passed to `filter`.
+ */
+void wlmim_set_axis_filter(
+    wlmim_t *input_manager_ptr,
+    wlmim_axis_filter_t filter,
+    void *ud_ptr);
+
+/**
+ * Runs the axis filter, if any.
+ *
+ * @return true if the event was consumed by the filter.
+ */
+bool wlmim_filter_axis(
+    wlmim_t *input_manager_ptr,
+    const struct wlr_pointer_axis_event *wlr_pointer_axis_event_ptr,
+    uint32_t modifiers);
+
+/**
+ * Sets the filter for button events. There is one filter; this replaces it.
+ *
+ * @param input_manager_ptr
+ * @param filter              The filter, or NULL to clear it.
+ * @param ud_ptr              Passed to `filter`.
+ */
+void wlmim_set_button_filter(
+    wlmim_t *input_manager_ptr,
+    wlmim_button_filter_t filter,
+    void *ud_ptr);
+
+/**
+ * Runs the button filter, if any.
+ *
+ * @return true if the event was consumed by the filter.
+ */
+bool wlmim_filter_button(
+    wlmim_t *input_manager_ptr,
+    const struct wlr_pointer_button_event *wlr_pointer_button_event_ptr,
+    uint32_t modifiers);
+
+/**
+ * Sets the filter for swipes. There is one filter; this replaces it.
+ *
+ * @param input_manager_ptr
+ * @param filter              The filter, or NULL to clear it.
+ * @param ud_ptr              Passed to `filter`.
+ */
+void wlmim_set_swipe_filter(
+    wlmim_t *input_manager_ptr,
+    wlmim_swipe_filter_t filter,
+    void *ud_ptr);
+
+/**
+ * Runs the swipe filter, if any.
+ *
+ * @return See @ref wlmim_swipe_filter_t.
+ */
+bool wlmim_filter_swipe(
+    wlmim_t *input_manager_ptr,
+    const wlmim_swipe_t *swipe_ptr);
+
 /** @return Pointer to struct wlr_cursor of @ref wlmim_t::cursor_ptr. */
 struct wlr_cursor *wlmim_wlr_cursor(wlmim_t *input_manager_ptr);
+
+/**
+ * Magnifies the cursor image. See @ref wlmim_cursor_set_magnification.
+ *
+ * @param input_manager_ptr
+ * @param magnification       1.0: The regular image.
+ * @param max_magnification
+ */
+void wlmim_set_cursor_magnification(
+    wlmim_t *input_manager_ptr,
+    double magnification,
+    double max_magnification);
+
+/**
+ * Replaces the cursor image. See @ref wlmim_cursor_set_override.
+ *
+ * @param input_manager_ptr
+ * @param wlr_buffer_ptr      NULL to show the regular image again.
+ * @param hotspot_x
+ * @param hotspot_y
+ * @param scale
+ */
+void wlmim_set_cursor_override(
+    wlmim_t *input_manager_ptr,
+    struct wlr_buffer *wlr_buffer_ptr,
+    int32_t hotspot_x,
+    int32_t hotspot_y,
+    float scale);
+
+/** See @ref wlmim_cursor_create_xcursor_buffer. */
+struct wlr_buffer *wlmim_create_cursor_buffer(
+    wlmim_t *input_manager_ptr,
+    const char *theme_name_ptr,
+    const char *const *names_ptr,
+    int32_t *hotspot_x_ptr,
+    int32_t *hotspot_y_ptr,
+    float *scale_ptr);
+
+/** @return Whether the cursor has an image: Clients may hide it. */
+bool wlmim_cursor_visible(wlmim_t *input_manager_ptr);
 
 /**
  * Reports input activity. Used to reset idle timers.
@@ -181,6 +360,21 @@ uint32_t wlmim_get_keyboard_group_index(
 void wlmim_input_manager_set_keymap(
     wlmim_t *input_manager_ptr,
     struct xkb_keymap *xkb_keymap_ptr);
+
+/**
+ * Re-reads the input sections of the configuration ('Keyboard', 'Touchpad',
+ * 'Mouse', 'Cursor') and applies them to the devices: Keymap and repeat
+ * rate to the keyboards, acceleration and touchpad options to the pointers.
+ * The cursor's modifiers apply to windows created afterwards.
+ *
+ * @param input_manager_ptr
+ * @param config_dict_ptr
+ *
+ * @return false on error, then the current configuration stays.
+ */
+bool wlmim_input_manager_reconfigure(
+    wlmim_t *input_manager_ptr,
+    bspl_dict_t *config_dict_ptr);
 
 /**
  * Sets repeat information for all keyboards of the input manager.
@@ -219,6 +413,38 @@ void wlmim_unbind_key(
     wlmim_keybinding_t *keybinding_ptr);
 
 /**
+ * Callback of a keyboard grab, for each key press.
+ *
+ * @param keysym
+ * @param modifiers           See `enum wlr_keyboard_modifiers`.
+ * @param ud_ptr
+ *
+ * @return Whether the press was consumed. False lets it go on as if there
+ *     were no grab (eg. the grab gave up because the session got locked).
+ */
+typedef bool (*wlmim_key_grab_callback_t)(
+    xkb_keysym_t keysym,
+    uint32_t modifiers,
+    void *ud_ptr);
+
+/**
+ * Grabs the keyboard: While set, every key press goes to `callback` and no
+ * key binding runs; clients get no presses. Releases still reach clients,
+ * so that no key stays down for them. A NULL callback ends the grab.
+ *
+ * @param input_manager_ptr
+ * @param callback            May be NULL.
+ * @param ud_ptr
+ */
+void wlmim_set_key_grab(
+    wlmim_t *input_manager_ptr,
+    wlmim_key_grab_callback_t callback,
+    void *ud_ptr);
+
+/** @return Whether the keyboard is grabbed, see @ref wlmim_set_key_grab. */
+bool wlmim_has_key_grab(wlmim_t *input_manager_ptr);
+
+/**
  * Processes key combo: Call back if a matching binding is found.
  *
  * @param input_manager_ptr
@@ -231,6 +457,73 @@ bool wlmim_process_key(
     wlmim_t *input_manager_ptr,
     xkb_keysym_t keysym,
     uint32_t modifiers);
+
+/** @return Whether the binding that ran last is to repeat while held. */
+bool wlmim_key_repeats(wlmim_t *input_manager_ptr);
+
+/**
+ * Runs the repeating binding once more, see @ref wlmim_key_repeats.
+ *
+ * @param input_manager_ptr
+ * @param wlr_keyboard_ptr    The keyboard asking. Another one's key binding
+ *                            does not repeat for it.
+ *
+ * @return false if it is gone, or not used any more: The repeat is over.
+ */
+bool wlmim_repeat_key(
+    wlmim_t *input_manager_ptr,
+    struct wlr_keyboard *wlr_keyboard_ptr);
+
+/**
+ * Ends the repeat.
+ *
+ * @param input_manager_ptr
+ * @param wlr_keyboard_ptr    Only if this keyboard's. NULL for any.
+ */
+void wlmim_end_key_repeat(
+    wlmim_t *input_manager_ptr,
+    struct wlr_keyboard *wlr_keyboard_ptr);
+
+/** The keyboard that `wlmim_process_key` is running for. NULL if none. */
+void wlmim_set_event_keyboard(
+    wlmim_t *input_manager_ptr,
+    struct wlr_keyboard *wlr_keyboard_ptr,
+    uint32_t time_msec);
+
+/**
+ * Types a key combo into the focused surface, as if from the keyboard whose
+ * key is being processed. For use from a key binding's callback. Else, as
+ * from the seat's keyboard. If the layout in effect has no key for `keysym`,
+ * another layout's is typed.
+ *
+ * @param input_manager_ptr
+ * @param modifiers           See `enum wlr_keyboard_modifiers`.
+ * @param keysym
+ *
+ * @return false if there's no focused surface, or no such key.
+ */
+bool wlmim_send_combo(
+    wlmim_t *input_manager_ptr,
+    uint32_t modifiers,
+    xkb_keysym_t keysym);
+
+/**
+ * Tells whether the focused client composes by a table of its own, see
+ * @ref WLMIM_ACUTE_CEDILLA_CHROMIUM.
+ */
+typedef bool (*wlmim_own_compose_callback_t)(void *ud_ptr);
+
+/** Sets the callback to tell about clients that ignore the locale. */
+void wlmim_set_own_compose_callback(
+    wlmim_t *input_manager_ptr,
+    wlmim_own_compose_callback_t callback,
+    void *ud_ptr);
+
+/** @return Whether acute and C are to give a cedilla, right now. */
+bool wlmim_acute_cedilla(wlmim_t *input_manager_ptr);
+
+/** @return The seat's acute accent held back, see `struct wlmim_acute`. */
+struct wlmim_acute *wlmim_acute_state(wlmim_t *input_manager_ptr);
 
 /** @return A pointer to @ref _wlmim_t::cursor_options. */
 const struct wlmim_cursor_options *wlmim_cursor_options(

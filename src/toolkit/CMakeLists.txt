@@ -40,6 +40,7 @@ set(public_header_files
   root.h
   style.h
   surface.h
+  tabbar.h
   test.h
   tile.h
   titlebar.h
@@ -78,6 +79,7 @@ target_sources(wlmtoolkit_lib PRIVATE
   root.c
   style.c
   surface.c
+  tabbar.c
   test.c
   tile.c
   titlebar.c
@@ -114,7 +116,7 @@ target_compile_options(
 target_link_libraries(
   wlmtoolkit_lib
   PUBLIC libbase PkgConfig::CAIRO PkgConfig::WLROOTS
-  PRIVATE PkgConfig::WAYLAND_SERVER libbase_plist
+  PRIVATE PkgConfig::WAYLAND_SERVER libbase_plist ${Intl_LIBRARIES}
 )
 if(iwyu_path_and_options)
   set_target_properties(

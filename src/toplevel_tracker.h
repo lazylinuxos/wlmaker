@@ -32,6 +32,7 @@ extern "C" {
 #endif  // __cplusplus
 
 struct wl_display;
+struct wlr_output_layout;
 
 struct wlmaker_toplevel_tracker;
 struct wlmaker_toplevel_tracker_handle;
@@ -40,12 +41,14 @@ struct wlmaker_toplevel_tracker_handle;
  * Creates a toplevel tracker.
  *
  * @param wl_display_ptr
+ * @param wlr_output_layout_ptr
  *
  * @return The toplevel tracker handle, or NULL on error. The toplevel tracker
  *     will be automatically destroyed when `wl_display_ptr` is destroyed.
  */
 struct wlmaker_toplevel_tracker *wlmaker_toplevel_tracker_create(
-    struct wl_display *wl_display_ptr);
+    struct wl_display *wl_display_ptr,
+    struct wlr_output_layout *wlr_output_layout_ptr);
 
 /**
  * Creates a toplevel handle.
@@ -76,6 +79,46 @@ bool wlmaker_toplevel_tracker_handle_set_title(
 bool wlmaker_toplevel_tracker_handle_set_app_id(
     struct wlmaker_toplevel_tracker_handle *handle_ptr,
     const char *title_ptr);
+
+/** Callback for @ref wlmaker_toplevel_tracker_for_each_app_window. */
+typedef void (*wlmaker_toplevel_tracker_window_callback_t)(
+    wlmtk_window_t *window_ptr,
+    void *ud_ptr);
+
+/**
+ * Calls `callback` for each window of the application `app_id_ptr`: The
+ * toplevels with that app ID. Like Window Maker's application, for the
+ * docked icon's "Hide", "Bring Here" and "Kill".
+ *
+ * @param toplevel_tracker_ptr
+ * @param app_id_ptr          Neither NULL nor empty, else nothing matches.
+ * @param callback            May be NULL, to just count.
+ * @param ud_ptr
+ *
+ * @return Number of windows.
+ */
+size_t wlmaker_toplevel_tracker_for_each_app_window(
+    struct wlmaker_toplevel_tracker *toplevel_tracker_ptr,
+    const char *app_id_ptr,
+    wlmaker_toplevel_tracker_window_callback_t callback,
+    void *ud_ptr);
+
+/** Callback for @ref wlmaker_toplevel_tracker_for_each_window. */
+typedef void (*wlmaker_toplevel_tracker_any_window_callback_t)(
+    wlmtk_window_t *window_ptr,
+    const char *app_id_ptr,
+    void *ud_ptr);
+
+/**
+ * Calls `callback` for each window, with its app ID (may be NULL). Eg. for
+ * Window Maker's "hide the other applications".
+ *
+ * @return Number of windows.
+ */
+size_t wlmaker_toplevel_tracker_for_each_window(
+    struct wlmaker_toplevel_tracker *toplevel_tracker_ptr,
+    wlmaker_toplevel_tracker_any_window_callback_t callback,
+    void *ud_ptr);
 
 /** Toplevel tracker test set. */
 extern const bs_test_set_t wlmaker_toplevel_tracker_test_set;

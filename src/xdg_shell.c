@@ -36,6 +36,9 @@ static void handle_destroy(
     struct wl_listener *listener_ptr,
     void *data_ptr);
 
+static void handle_new_dialog(
+    struct wl_listener *listener_ptr,
+    void *data_ptr);
 static void handle_new_toplevel(
     struct wl_listener *listener_ptr,
     void *data_ptr);
@@ -60,6 +63,45 @@ wlmaker_xdg_shell_t *wlmaker_xdg_shell_create(wlmaker_server_t *server_ptr)
         return NULL;
     }
 
+    // Also KDE's window system plugin (KF6) takes it for granted: Spectacle
+    // crashed without it, as it shows its window.
+    xdg_shell_ptr->wlr_xdg_wm_dialog_v1_ptr = wlr_xdg_wm_dialog_v1_create(
+        server_ptr->wl_display_ptr, 1);
+    if (NULL == xdg_shell_ptr->wlr_xdg_wm_dialog_v1_ptr) {
+        bs_log(BS_ERROR, "Failed wlr_xdg_wm_dialog_v1_create(%p, 1)",
+               server_ptr->wl_display_ptr);
+        wlmaker_xdg_shell_destroy(xdg_shell_ptr);
+        return NULL;
+    }
+
+    // XDG foreign lets a client parent its toplevel to a toplevel of another
+    // client, eg. a portal's file dialog to the application window.
+    xdg_shell_ptr->wlr_xdg_foreign_registry_ptr =
+        wlr_xdg_foreign_registry_create(server_ptr->wl_display_ptr);
+    if (NULL == xdg_shell_ptr->wlr_xdg_foreign_registry_ptr) {
+        bs_log(BS_ERROR, "Failed wlr_xdg_foreign_registry_create(%p)",
+               server_ptr->wl_display_ptr);
+        wlmaker_xdg_shell_destroy(xdg_shell_ptr);
+        return NULL;
+    }
+    xdg_shell_ptr->wlr_xdg_foreign_v1_ptr = wlr_xdg_foreign_v1_create(
+        server_ptr->wl_display_ptr,
+        xdg_shell_ptr->wlr_xdg_foreign_registry_ptr);
+    xdg_shell_ptr->wlr_xdg_foreign_v2_ptr = wlr_xdg_foreign_v2_create(
+        server_ptr->wl_display_ptr,
+        xdg_shell_ptr->wlr_xdg_foreign_registry_ptr);
+    if (NULL == xdg_shell_ptr->wlr_xdg_foreign_v1_ptr ||
+        NULL == xdg_shell_ptr->wlr_xdg_foreign_v2_ptr) {
+        bs_log(BS_ERROR, "Failed wlr_xdg_foreign_v1_create() or "
+               "wlr_xdg_foreign_v2_create()");
+        wlmaker_xdg_shell_destroy(xdg_shell_ptr);
+        return NULL;
+    }
+
+    wlmtk_util_connect_listener_signal(
+        &xdg_shell_ptr->wlr_xdg_wm_dialog_v1_ptr->events.new_dialog,
+        &xdg_shell_ptr->new_dialog_listener,
+        handle_new_dialog);
     wlmtk_util_connect_listener_signal(
         &xdg_shell_ptr->wlr_xdg_shell_ptr->events.new_toplevel,
         &xdg_shell_ptr->new_toplevel_listener,
@@ -82,6 +124,7 @@ void wlmaker_xdg_shell_destroy(wlmaker_xdg_shell_t *xdg_shell_ptr)
     wlmtk_util_disconnect_listener(&xdg_shell_ptr->destroy_listener);
     wlmtk_util_disconnect_listener(&xdg_shell_ptr->new_popup_listener);
     wlmtk_util_disconnect_listener(&xdg_shell_ptr->new_toplevel_listener);
+    wlmtk_util_disconnect_listener(&xdg_shell_ptr->new_dialog_listener);
     // Note: xdg_shell_ptr->wlr_xdg_shell_ptr is destroyed when the display
     // is destroyed.
     free(xdg_shell_ptr);
@@ -103,6 +146,23 @@ void handle_destroy(struct wl_listener *listener_ptr,
         listener_ptr, wlmaker_xdg_shell_t, destroy_listener);
 
     wlmaker_xdg_shell_destroy(xdg_shell_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * Event handler for the `new_dialog` signal raised by `wlr_xdg_wm_dialog_v1`.
+ *
+ * @param listener_ptr
+ * @param data_ptr            Points to the new struct wlr_xdg_dialog_v1.
+ */
+void handle_new_dialog(__UNUSED__ struct wl_listener *listener_ptr,
+                       void *data_ptr)
+{
+    struct wlr_xdg_dialog_v1 *wlr_xdg_dialog_v1_ptr = data_ptr;
+    struct wlmaker_xdg_toplevel *wxt_ptr =
+        wlr_xdg_dialog_v1_ptr->xdg_toplevel->base->data;
+    if (NULL == wxt_ptr) return;
+    wlmaker_xdg_toplevel_set_dialog(wxt_ptr, wlr_xdg_dialog_v1_ptr);
 }
 
 /* ------------------------------------------------------------------------- */

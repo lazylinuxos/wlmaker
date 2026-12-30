@@ -21,6 +21,8 @@
 
 #include "xdg_toplevel.h"
 
+#include "window_attributes.h"
+
 #include <libbase/libbase.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -33,6 +35,7 @@
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_scene.h>
+#include <wlr/types/wlr_xdg_dialog_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #undef WLR_USE_UNSTABLE
 
@@ -87,6 +90,11 @@ struct wlmaker_xdg_toplevel {
     /** Listener for `set_app_id` of `wlr_xdg_toplevel::events`. */
     struct wl_listener        set_app_id_listener;
 
+    /** Listener for `set_modal` of the toplevel's `wlr_xdg_dialog_v1`. */
+    struct wl_listener        dialog_set_modal_listener;
+    /** Listener for `destroy` of the toplevel's `wlr_xdg_dialog_v1`. */
+    struct wl_listener        dialog_destroy_listener;
+
     /** Listener for the `new_popup` signal of the `wlr_xdg_surface`. */
     struct wl_listener        new_popup_listener;
     /** Listener for the `map` signal of the `wlr_surface`. */
@@ -106,6 +114,8 @@ struct wlmaker_xdg_toplevel {
     struct wl_listener        window_request_fullscreen_listener;
     /** Listener for @ref wlmtk_window_events_t::request_maximized. */
     struct wl_listener        window_request_maximized_listener;
+    /** Listener for @ref wlmtk_window_events_t::tiled_changed. */
+    struct wl_listener        window_tiled_changed_listener;
 
     /** Injected method for wlr_xdg_toplevel_set_maximized(). */
     uint32_t (*_set_maximized)(struct wlr_xdg_toplevel *, bool);
@@ -125,6 +135,14 @@ struct wlmaker_xdg_toplevel {
 
     /** Whether this toplevel is configured to be server-side decorated. */
     bool                      server_side_decorated;
+    /** Whether the client negotiated server-side decoration. */
+    bool                      client_server_side;
+    /** Framed by the `ServerDecoration` attribute, though the client
+     * decorates itself: It is told to be tiled (no shadows, no rounded
+     * corners, no resize margins of its own). */
+    bool                      forced_frame;
+    /** Tiled edges from the window (zones, tiling). */
+    uint32_t                  tiled_edges;
 
     /** Properties that are pending to be configured for the toplevel. */
     struct {
@@ -153,6 +171,12 @@ struct wlmaker_xdg_toplevel {
      * pending, if size was not yet non-zero.
      */
     bool                      mapped;
+    /**
+     * Fullscreen asked for before the window was on a workspace (`mpv --fs`,
+     * SDL games): Without an output then, it was refused and the window
+     * stayed framed. Applied once mapped, as for XWayland.
+     */
+    bool                      fullscreen_pending;
 };
 
 struct wlmaker_xdg_toplevel *_wlmaker_xdg_toplevel_create_injected(
@@ -163,6 +187,15 @@ struct wlmaker_xdg_toplevel *_wlmaker_xdg_toplevel_create_injected(
     uint32_t (*_set_size)(struct wlr_xdg_toplevel *, int32_t, int32_t),
     uint32_t (*_set_activated)(struct wlr_xdg_toplevel *, bool),
     void (*_get_extents)(struct wlr_surface *, struct wlr_box *));
+static void _wlmaker_xdg_toplevel_apply_decoration(
+    struct wlmaker_xdg_toplevel *wxt_ptr);
+static void _wlmaker_xdg_toplevel_send_tiled(
+    struct wlmaker_xdg_toplevel *wxt_ptr);
+static void _wlmaker_xdg_toplevel_update_window_properties(
+    struct wlmaker_xdg_toplevel *wxt_ptr);
+static void _wlmaker_xdg_toplevel_handle_window_tiled_changed(
+    struct wl_listener *listener_ptr,
+    void *data_ptr);
 static void _wlmaker_xdg_toplevel_flush_properties(
     struct wlmaker_xdg_toplevel *wxt_ptr);
 static void _wlmaker_xdg_toplevel_try_map(
@@ -213,6 +246,15 @@ static void _wlmaker_xdg_toplevel_handle_surface_commit(
     struct wl_listener *listener_ptr,
     void *data_ptr);
 
+static void _wlmaker_xdg_toplevel_handle_dialog_set_modal(
+    struct wl_listener *listener_ptr,
+    void *data_ptr);
+static void _wlmaker_xdg_toplevel_handle_dialog_destroy(
+    struct wl_listener *listener_ptr,
+    void *data_ptr);
+static void _wlmaker_xdg_toplevel_update_parent(
+    struct wlmaker_xdg_toplevel *wxt_ptr);
+
 static void _wlmaker_xdg_toplevel_handle_window_request_close(
     struct wl_listener *listener_ptr,
     void *data_ptr);
@@ -253,10 +295,14 @@ void wlmaker_xdg_toplevel_destroy(struct wlmaker_xdg_toplevel *wxt_ptr)
     bs_log(BS_INFO, "Destroying XDG toplevel %p", wxt_ptr);
     wxt_ptr->wlr_xdg_toplevel_ptr->base->data = NULL;
 
+    wlmtk_util_disconnect_listener(&wxt_ptr->window_tiled_changed_listener);
     wlmtk_util_disconnect_listener(&wxt_ptr->window_request_fullscreen_listener);
     wlmtk_util_disconnect_listener(&wxt_ptr->window_request_size_listener);
     wlmtk_util_disconnect_listener(&wxt_ptr->window_set_activated_listener);
     wlmtk_util_disconnect_listener(&wxt_ptr->window_request_close_listener);
+
+    wlmtk_util_disconnect_listener(&wxt_ptr->dialog_destroy_listener);
+    wlmtk_util_disconnect_listener(&wxt_ptr->dialog_set_modal_listener);
 
     wlmtk_util_disconnect_listener(&wxt_ptr->surface_commit_listener);
     wlmtk_util_disconnect_listener(&wxt_ptr->surface_unmap_listener);
@@ -304,10 +350,49 @@ void wlmaker_xdg_toplevel_set_server_side_decorated(
     struct wlmaker_xdg_toplevel *wlmaker_xdg_toplevel_ptr,
     bool server_side_decorated)
 {
-    wlmaker_xdg_toplevel_ptr->server_side_decorated = server_side_decorated;
-    wlmtk_window_set_server_side_decorated(
-        wlmaker_xdg_toplevel_ptr->window_ptr,
-        wlmaker_xdg_toplevel_ptr->server_side_decorated);
+    wlmaker_xdg_toplevel_ptr->client_server_side = server_side_decorated;
+    _wlmaker_xdg_toplevel_apply_decoration(wlmaker_xdg_toplevel_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmaker_xdg_toplevel_set_dialog(
+    struct wlmaker_xdg_toplevel *wxt_ptr,
+    struct wlr_xdg_dialog_v1 *wlr_xdg_dialog_v1_ptr)
+{
+    wlmtk_util_connect_listener_signal(
+        &wlr_xdg_dialog_v1_ptr->events.set_modal,
+        &wxt_ptr->dialog_set_modal_listener,
+        _wlmaker_xdg_toplevel_handle_dialog_set_modal);
+    wlmtk_util_connect_listener_signal(
+        &wlr_xdg_dialog_v1_ptr->events.destroy,
+        &wxt_ptr->dialog_destroy_listener,
+        _wlmaker_xdg_toplevel_handle_dialog_destroy);
+}
+
+/* ------------------------------------------------------------------------- */
+int wlmaker_xdg_toplevel_decoration_override(
+    struct wlmaker_xdg_toplevel *wlmaker_xdg_toplevel_ptr)
+{
+    if (NULL == wlmaker_xdg_toplevel_ptr->server_ptr) return -1;
+    const char *app_id_ptr =
+        wlmaker_xdg_toplevel_ptr->wlr_xdg_toplevel_ptr->app_id;
+    return wlmaker_window_attributes_server_decoration(
+        wlmaker_xdg_toplevel_ptr->server_ptr->config_dict_ptr,
+        app_id_ptr, app_id_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+wlmtk_window_t *wlmaker_xdg_toplevel_window_from_wlr_surface(
+    struct wlr_surface *wlr_surface_ptr)
+{
+    if (NULL == wlr_surface_ptr) return NULL;
+    struct wlr_xdg_toplevel *wlr_xdg_toplevel_ptr =
+        wlr_xdg_toplevel_try_from_wlr_surface(wlr_surface_ptr);
+    if (NULL == wlr_xdg_toplevel_ptr) return NULL;
+
+    struct wlmaker_xdg_toplevel *wxt_ptr = wlr_xdg_toplevel_ptr->base->data;
+    if (NULL == wxt_ptr) return NULL;
+    return wxt_ptr->window_ptr;
 }
 
 /* == Local (static) methods =============================================== */
@@ -364,11 +449,7 @@ struct wlmaker_xdg_toplevel *_wlmaker_xdg_toplevel_create_injected(
             wlmim_cursor_options(
                 server_ptr->input_manager_ptr)->move_window_modifier);
     }
-    wlmtk_window_set_properties(
-        wlmaker_xdg_toplevel_ptr->window_ptr,
-        WLMTK_WINDOW_PROPERTY_RESIZABLE |
-        WLMTK_WINDOW_PROPERTY_ICONIFIABLE |
-        WLMTK_WINDOW_PROPERTY_CLOSABLE);
+    _wlmaker_xdg_toplevel_update_window_properties(wlmaker_xdg_toplevel_ptr);
     wlmtk_util_client_t client = {};
     if (NULL != wlr_xdg_toplevel_ptr->resource) {
         wl_client_get_credentials(
@@ -376,6 +457,11 @@ struct wlmaker_xdg_toplevel *_wlmaker_xdg_toplevel_create_injected(
             &client.pid, &client.uid, &client.gid);
     }
     wlmtk_window_set_client(wlmaker_xdg_toplevel_ptr->window_ptr, &client);
+    // App ID and parent may already be set before the toplevel is created.
+    wlmtk_window_set_app_id(wlmaker_xdg_toplevel_ptr->window_ptr,
+                            wlr_xdg_toplevel_ptr->app_id,
+                            wlr_xdg_toplevel_ptr->app_id);
+    _wlmaker_xdg_toplevel_update_parent(wlmaker_xdg_toplevel_ptr);
 
     wlmaker_xdg_toplevel_ptr->tracker_handle_ptr =
         wlmaker_toplevel_tracker_handle_create(
@@ -467,9 +553,15 @@ struct wlmaker_xdg_toplevel *_wlmaker_xdg_toplevel_create_injected(
         &wlmtk_window_events(wlmaker_xdg_toplevel_ptr->window_ptr)->request_maximized,
         &wlmaker_xdg_toplevel_ptr->window_request_maximized_listener,
         _wlmaker_xdg_toplevel_handle_window_request_maximized);
+    wlmtk_util_connect_listener_signal(
+        &wlmtk_window_events(wlmaker_xdg_toplevel_ptr->window_ptr)->tiled_changed,
+        &wlmaker_xdg_toplevel_ptr->window_tiled_changed_listener,
+        _wlmaker_xdg_toplevel_handle_window_tiled_changed);
 
     wlmaker_xdg_toplevel_ptr->wlr_xdg_toplevel_ptr->base->data =
         wlmaker_xdg_toplevel_ptr;
+    // A client without any decoration protocol (GTK 4) may still be framed.
+    _wlmaker_xdg_toplevel_apply_decoration(wlmaker_xdg_toplevel_ptr);
 
     wl_signal_emit(
         &server_ptr->window_created_event,
@@ -510,7 +602,12 @@ void _wlmaker_xdg_toplevel_flush_properties(
             wxt_ptr->pending.fullscreen);
     }
 
-    if (wxt_ptr->pending.properties & WXT_PROP_SIZE) {
+    // While the user resizes, one size at a time: The latest goes out when the
+    // client has caught up.
+    const bool hold_size =
+        0 != wlmtk_window_get_resize_edges(wxt_ptr->window_ptr) &&
+        wxt_ptr->set_size_serial > wxt_ptr->committed_serial;
+    if (wxt_ptr->pending.properties & WXT_PROP_SIZE && !hold_size) {
         wxt_ptr->set_size_serial = wxt_ptr->_set_size(
             wxt_ptr->wlr_xdg_toplevel_ptr,
             wxt_ptr->pending.width,
@@ -522,7 +619,7 @@ void _wlmaker_xdg_toplevel_flush_properties(
             wxt_ptr->wlr_xdg_toplevel_ptr,
             wxt_ptr->pending.activated);
     }
-    wxt_ptr->pending.properties = 0;
+    wxt_ptr->pending.properties &= hold_size ? WXT_PROP_SIZE : 0;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -544,7 +641,22 @@ void _wlmaker_xdg_toplevel_try_map(struct wlmaker_xdg_toplevel *wxt_ptr)
 
     wlmtk_workspace_t *workspace_ptr = wlmtk_desktop_get_current_workspace(
         wxt_ptr->server_ptr->desktop_ptr);
-    wlmtk_workspace_map_window(workspace_ptr, wxt_ptr->window_ptr);
+
+    // Transients (eg. dialogs) are placed centered on their parent.
+    wlmtk_window_placement_hint_t hint = {};
+    wlmtk_window_t *parent_ptr = wlmtk_window_get_parent(wxt_ptr->window_ptr);
+    if (NULL != parent_ptr && NULL != wlmtk_window_get_workspace(parent_ptr)) {
+        hint.parent_ptr = parent_ptr;
+        workspace_ptr = wlmtk_workspace_for_transient(
+            workspace_ptr, wxt_ptr->window_ptr);
+    }
+    wlmtk_workspace_map_window_with_hint(
+        workspace_ptr, wxt_ptr->window_ptr, &hint);
+
+    if (wxt_ptr->fullscreen_pending) {
+        wxt_ptr->fullscreen_pending = false;
+        wlmtk_window_request_fullscreen(wxt_ptr->window_ptr, true);
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -590,6 +702,9 @@ void _wlmaker_xdg_toplevel_handle_request_fullscreen(
         wxt_ptr->wlr_xdg_toplevel_ptr->requested.fullscreen ?
         wxt_ptr->wlr_xdg_toplevel_ptr->requested.fullscreen_output :
         NULL);
+    wxt_ptr->fullscreen_pending =
+        wxt_ptr->wlr_xdg_toplevel_ptr->requested.fullscreen &&
+        NULL == wlmtk_window_get_workspace(wxt_ptr->window_ptr);
     wlmtk_window_request_fullscreen(
         wxt_ptr->window_ptr,
         wxt_ptr->wlr_xdg_toplevel_ptr->requested.fullscreen);
@@ -604,7 +719,7 @@ void _wlmaker_xdg_toplevel_handle_request_minimize(
     struct wlmaker_xdg_toplevel *wlmaker_xdg_toplevel_ptr = BS_CONTAINER_OF(
         listener_ptr, struct wlmaker_xdg_toplevel, request_minimize_listener);
 
-    bs_log(BS_ERROR, "TODO: Request minimize %p", wlmaker_xdg_toplevel_ptr);
+    wlmtk_window_request_minimize(wlmaker_xdg_toplevel_ptr->window_ptr);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -670,7 +785,49 @@ void _wlmaker_xdg_toplevel_handle_set_parent(
     struct wlmaker_xdg_toplevel *wlmaker_xdg_toplevel_ptr = BS_CONTAINER_OF(
         listener_ptr, struct wlmaker_xdg_toplevel, set_parent_listener);
 
-    bs_log(BS_ERROR, "TODO: set_parent %p", wlmaker_xdg_toplevel_ptr);
+    _wlmaker_xdg_toplevel_update_parent(wlmaker_xdg_toplevel_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+/** Tells the window its parent. With one, it is a dialog. */
+void _wlmaker_xdg_toplevel_update_parent(struct wlmaker_xdg_toplevel *wxt_ptr)
+{
+    struct wlr_xdg_toplevel *parent_ptr = wxt_ptr->wlr_xdg_toplevel_ptr->parent;
+    wlmtk_window_set_dialog(wxt_ptr->window_ptr, NULL != parent_ptr);
+    struct wlmaker_xdg_toplevel *parent_wxt_ptr =
+        NULL != parent_ptr ? parent_ptr->base->data : NULL;
+    wlmtk_window_set_parent(
+        wxt_ptr->window_ptr,
+        NULL != parent_wxt_ptr ? parent_wxt_ptr->window_ptr : NULL);
+}
+
+/* ------------------------------------------------------------------------- */
+/** The client sets or unsets the dialog as modal. */
+void _wlmaker_xdg_toplevel_handle_dialog_set_modal(
+    struct wl_listener *listener_ptr,
+    __UNUSED__ void *data_ptr)
+{
+    struct wlmaker_xdg_toplevel *wxt_ptr = BS_CONTAINER_OF(
+        listener_ptr, struct wlmaker_xdg_toplevel, dialog_set_modal_listener);
+    struct wlr_xdg_dialog_v1 *wlr_xdg_dialog_v1_ptr =
+        wlr_xdg_dialog_v1_try_from_wlr_xdg_toplevel(
+            wxt_ptr->wlr_xdg_toplevel_ptr);
+    wlmtk_window_set_modal(
+        wxt_ptr->window_ptr,
+        NULL != wlr_xdg_dialog_v1_ptr && wlr_xdg_dialog_v1_ptr->modal);
+}
+
+/* ------------------------------------------------------------------------- */
+/** The toplevel is no dialog any more. */
+void _wlmaker_xdg_toplevel_handle_dialog_destroy(
+    struct wl_listener *listener_ptr,
+    __UNUSED__ void *data_ptr)
+{
+    struct wlmaker_xdg_toplevel *wxt_ptr = BS_CONTAINER_OF(
+        listener_ptr, struct wlmaker_xdg_toplevel, dialog_destroy_listener);
+    wlmtk_util_disconnect_listener(&wxt_ptr->dialog_destroy_listener);
+    wlmtk_util_disconnect_listener(&wxt_ptr->dialog_set_modal_listener);
+    wlmtk_window_set_modal(wxt_ptr->window_ptr, false);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -684,7 +841,7 @@ void _wlmaker_xdg_toplevel_handle_set_title(
 
     wlmaker_toplevel_tracker_handle_set_title(
         wlmaker_xdg_toplevel_ptr->tracker_handle_ptr,
-        wlmaker_xdg_toplevel_ptr->wlr_xdg_toplevel_ptr->app_id);
+        wlmaker_xdg_toplevel_ptr->wlr_xdg_toplevel_ptr->title);
     wlmtk_window_set_title(
         wlmaker_xdg_toplevel_ptr->window_ptr,
         wlmaker_xdg_toplevel_ptr->wlr_xdg_toplevel_ptr->title);
@@ -702,6 +859,99 @@ void _wlmaker_xdg_toplevel_handle_set_app_id(
     wlmaker_toplevel_tracker_handle_set_app_id(
         wlmaker_xdg_toplevel_ptr->tracker_handle_ptr,
         wlmaker_xdg_toplevel_ptr->wlr_xdg_toplevel_ptr->app_id);
+    if (NULL != wlmaker_xdg_toplevel_ptr->window_ptr) {
+        const char *app_id_ptr =
+            wlmaker_xdg_toplevel_ptr->wlr_xdg_toplevel_ptr->app_id;
+        wlmtk_window_set_app_id(
+            wlmaker_xdg_toplevel_ptr->window_ptr, app_id_ptr, app_id_ptr);
+        _wlmaker_xdg_toplevel_update_window_properties(
+            wlmaker_xdg_toplevel_ptr);
+    }
+    _wlmaker_xdg_toplevel_apply_decoration(wlmaker_xdg_toplevel_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * The window was snapped or tiled (or freed): Tells the client (xdg-shell
+ * version 2), which then drops its shadows and rounded corners there, as
+ * GTK and Chrome do.
+ */
+void _wlmaker_xdg_toplevel_handle_window_tiled_changed(
+    struct wl_listener *listener_ptr,
+    void *data_ptr)
+{
+    struct wlmaker_xdg_toplevel *wxt_ptr = BS_CONTAINER_OF(
+        listener_ptr, struct wlmaker_xdg_toplevel, window_tiled_changed_listener);
+    const uint32_t *edges_ptr = data_ptr;
+    wxt_ptr->tiled_edges = *edges_ptr;
+    _wlmaker_xdg_toplevel_send_tiled(wxt_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * Tells the client its tiled edges: Those of the zone or the tiling, or all
+ * of them while wlmaker frames a client that decorates itself.
+ */
+void _wlmaker_xdg_toplevel_send_tiled(struct wlmaker_xdg_toplevel *wxt_ptr)
+{
+    struct wlr_xdg_toplevel *t = wxt_ptr->wlr_xdg_toplevel_ptr;
+    if (NULL == t || NULL == t->resource ||
+        wl_resource_get_version(t->resource) <
+        XDG_TOPLEVEL_STATE_TILED_LEFT_SINCE_VERSION) return;
+    if (!t->base->initialized) return;
+    uint32_t edges = wxt_ptr->tiled_edges;
+    if (wxt_ptr->forced_frame) {
+        edges = WLR_EDGE_TOP | WLR_EDGE_BOTTOM | WLR_EDGE_LEFT |
+            WLR_EDGE_RIGHT;
+    }
+    wlr_xdg_toplevel_set_tiled(t, edges);
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * Frames the window as the client negotiated, unless the window attribute
+ * `ServerDecoration` of its app ID says otherwise.
+ */
+void _wlmaker_xdg_toplevel_apply_decoration(
+    struct wlmaker_xdg_toplevel *wxt_ptr)
+{
+    int override = wlmaker_xdg_toplevel_decoration_override(wxt_ptr);
+    bool ssd = 0 <= override ? 1 == override : wxt_ptr->client_server_side;
+    bool forced = ssd && !wxt_ptr->client_server_side;
+
+    wxt_ptr->server_side_decorated = ssd;
+    // In the window's frame, only the window geometry: A client that keeps
+    // its client-side shadows (Chrome does) shows no gap inside the frame.
+    if (NULL != wxt_ptr->surface_ptr) {
+        wlmtk_surface_set_clip_to_geometry(wxt_ptr->surface_ptr, ssd);
+    }
+    if (NULL != wxt_ptr->window_ptr) {
+        wlmtk_window_set_server_side_decorated(wxt_ptr->window_ptr, ssd);
+    }
+    if (forced != wxt_ptr->forced_frame) {
+        wxt_ptr->forced_frame = forced;
+        _wlmaker_xdg_toplevel_send_tiled(wxt_ptr);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/** The window's buttons and resize bar: Window attributes and fixed size. */
+void _wlmaker_xdg_toplevel_update_window_properties(
+    struct wlmaker_xdg_toplevel *wxt_ptr)
+{
+    if (NULL == wxt_ptr->window_ptr) return;
+    const struct wlr_xdg_toplevel_state *s_ptr =
+        &wxt_ptr->wlr_xdg_toplevel_ptr->current;
+    bool fixed = 0 < s_ptr->min_width && 0 < s_ptr->min_height &&
+        s_ptr->min_width == s_ptr->max_width &&
+        s_ptr->min_height == s_ptr->max_height;
+    const char *app_id_ptr = wxt_ptr->wlr_xdg_toplevel_ptr->app_id;
+    wlmtk_window_set_properties(
+        wxt_ptr->window_ptr,
+        wlmaker_window_attributes_properties(
+            NULL != wxt_ptr->server_ptr ?
+            wxt_ptr->server_ptr->config_dict_ptr : NULL,
+            app_id_ptr, app_id_ptr, fixed));
 }
 
 /* ------------------------------------------------------------------------- */
@@ -716,7 +966,9 @@ void _wlmaker_xdg_toplevel_handle_new_popup(
 
     wlmaker_xdg_popup_t *xdg_popup_ptr = wlmaker_xdg_popup_create(
         wlr_xdg_popup_ptr,
-        wlmaker_xdg_toplevel_ptr->server_ptr->wlr_seat_ptr);
+        wlmaker_xdg_toplevel_ptr->server_ptr->wlr_seat_ptr,
+        wlmaker_xdg_toplevel_ptr->server_ptr->wlr_output_layout_ptr,
+        wlmaker_xdg_toplevel_ptr->window_ptr);
     if (NULL == xdg_popup_ptr) {
         wl_resource_post_error(
             wlr_xdg_popup_ptr->resource,
@@ -777,22 +1029,42 @@ void _wlmaker_xdg_toplevel_handle_surface_commit(
         wxt_ptr->_get_extents(
             wxt_ptr->wlr_xdg_toplevel_ptr->base->surface,
             &geo);
+        // The extents may start left or above the surface's origin.
+        geo.width -= geo.x;
+        geo.height -= geo.y;
     }
-    wlmtk_window_commit_size(
-        wxt_ptr->window_ptr, geo.width - geo.x, geo.height - geo.y);
+    // With a window geometry (client-side shadows and resize margins, eg.
+    // Chrome, GTK), the window is the geometry: Its size, not the buffer's.
+    wlmtk_window_commit_size(wxt_ptr->window_ptr, geo.width, geo.height);
+    // The client's minimum (GTK4/libadwaita ask for large ones): Tiling
+    // checks it before putting the window into a cell.
+    wlmtk_window_set_min_size(
+        wxt_ptr->window_ptr,
+        wxt_ptr->wlr_xdg_toplevel_ptr->current.min_width,
+        wxt_ptr->wlr_xdg_toplevel_ptr->current.min_height);
+    _wlmaker_xdg_toplevel_update_window_properties(wxt_ptr);
+    if (wlr_xdg_surface_ptr->initial_commit) {
+        // The app ID is known now; a framed client that decorates itself
+        // is told it is tiled in its first configure.
+        _wlmaker_xdg_toplevel_apply_decoration(wxt_ptr);
+        if (wxt_ptr->forced_frame) _wlmaker_xdg_toplevel_send_tiled(wxt_ptr);
+    }
 
+    wxt_ptr->committed_serial = wlr_xdg_surface_ptr->current.configure_serial;
     if (0 != wxt_ptr->pending.properties) {
         _wlmaker_xdg_toplevel_flush_properties(wxt_ptr);
     } else if (wlr_xdg_surface_ptr->initial_commit) {
         wlr_xdg_surface_schedule_configure(wlr_xdg_surface_ptr);
     }
 
-    wxt_ptr->committed_serial =
-        wxt_ptr->wlr_xdg_toplevel_ptr->base->current.configure_serial;
     _wlmaker_xdg_toplevel_try_map(wxt_ptr);
 
     if (wxt_ptr->wlr_xdg_toplevel_ptr->current.fullscreen !=
         wlmtk_window_is_fullscreen(wxt_ptr->window_ptr)) {
+        // The output asked for was for fullscreen only.
+        if (!wxt_ptr->wlr_xdg_toplevel_ptr->current.fullscreen) {
+            wlmtk_window_set_preferred_wlr_output(wxt_ptr->window_ptr, NULL);
+        }
         wlmtk_window_commit_fullscreen(
             wxt_ptr->window_ptr,
             wxt_ptr->wlr_xdg_toplevel_ptr->current.fullscreen);
@@ -852,9 +1124,6 @@ void _wlmaker_xdg_toplevel_handle_window_request_size(
         struct wlmaker_xdg_toplevel,
         window_request_size_listener);
     const struct wlr_box *box_ptr = data_ptr;
-
-    // Ignore the request, if commits have not caught up yet.
-    if (wxt_ptr->set_size_serial > wxt_ptr->committed_serial) return;
 
     wxt_ptr->pending.width = box_ptr->width;
     wxt_ptr->pending.height = box_ptr->height;
@@ -959,6 +1228,7 @@ struct _xdg_toplevel_test_data {
 
     int                       set_maximized_calls;
     int                       set_fullscreen_calls;
+    bool                      set_fullscreen_value;
     int                       set_size_calls;
     int                       set_activated_calls;
 
@@ -981,12 +1251,13 @@ uint32_t _wlmaker_xdg_toplevel_fake_set_maximized(
 /** A fake for wlr_xdg_toplevel_set_fullscreen(). Records the call. */
 uint32_t _wlmaker_xdg_toplevel_fake_set_fullscreen(
     struct wlr_xdg_toplevel *wlr_xdg_toplevel_ptr,
-    __UNUSED__ bool fullscreen)
+    bool fullscreen)
 {
     struct _xdg_toplevel_test_data *td_ptr = BS_CONTAINER_OF(
         wlr_xdg_toplevel_ptr, struct _xdg_toplevel_test_data, wlr_xdg_toplevel);
 
     td_ptr->set_fullscreen_calls++;
+    td_ptr->set_fullscreen_value = fullscreen;
     return 0;
 }
 
@@ -1040,6 +1311,8 @@ static void _wlmaker_xdg_toplevel_test_teardown(void *test_context_ptr);
 
 static void _wlmaker_xdg_toplevel_test_maximize(bs_test_t *test_ptr);
 static void _wlmaker_xdg_toplevel_test_fullscreen(bs_test_t *test_ptr);
+static void _wlmaker_xdg_toplevel_test_fullscreen_before_map(
+    bs_test_t *test_ptr);
 static void _wlmaker_xdg_toplevel_test_size(bs_test_t *test_ptr);
 static void _wlmaker_xdg_toplevel_test_activated(bs_test_t *test_ptr);
 static void _wlmaker_xdg_toplevel_test_map(bs_test_t *test_ptr);
@@ -1049,6 +1322,8 @@ static void _wlmaker_xdg_toplevel_test_map_nogeo(bs_test_t *test_ptr);
 const bs_test_case_t _test_cases[] = {
     { true, "maximize", _wlmaker_xdg_toplevel_test_maximize },
     { true, "fullscreen", _wlmaker_xdg_toplevel_test_fullscreen },
+    { true, "fullscreen_before_map",
+      _wlmaker_xdg_toplevel_test_fullscreen_before_map },
     { true, "size", _wlmaker_xdg_toplevel_test_size },
     { true, "activated", _wlmaker_xdg_toplevel_test_activated },
     { true, "map", _wlmaker_xdg_toplevel_test_map },
@@ -1086,7 +1361,8 @@ void *_wlmaker_xdg_toplevel_test_setup(void)
         &td_ptr->test_layout.wlr_output);
 
     td_ptr->server.toplevel_tracker_ptr = wlmaker_toplevel_tracker_create(
-        td_ptr->test_layout.wl_display_ptr);
+        td_ptr->test_layout.wl_display_ptr,
+        td_ptr->test_layout.wlr_output_layout_ptr);
     td_ptr->server.wlr_output_layout_ptr =
         td_ptr->test_layout.wlr_output_layout_ptr;
     td_ptr->server.style_ptr = &td_ptr->style;
@@ -1273,6 +1549,54 @@ void _wlmaker_xdg_toplevel_test_fullscreen(bs_test_t *test_ptr)
 }
 
 /* ------------------------------------------------------------------------- */
+/** Fullscreen asked for before mapping (`mpv --fs`) is applied once mapped. */
+void _wlmaker_xdg_toplevel_test_fullscreen_before_map(bs_test_t *test_ptr)
+{
+    struct _xdg_toplevel_test_data *td_ptr =
+        BS_ASSERT_NOTNULL(bs_test_context(test_ptr));
+
+    struct wlmaker_xdg_toplevel *wxt_ptr =
+        _wlmaker_xdg_toplevel_create_injected(
+            &td_ptr->wlr_xdg_toplevel,
+            &td_ptr->server,
+            _wlmaker_xdg_toplevel_fake_set_maximized,
+            _wlmaker_xdg_toplevel_fake_set_fullscreen,
+            _wlmaker_xdg_toplevel_fake_set_size,
+            _wlmaker_xdg_toplevel_fake_set_activated,
+            _wlmaker_xdg_toplevel_fake_get_extents_empty);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, wxt_ptr);
+    wlmtk_window_t *w = wxt_ptr->window_ptr;
+    wlmtk_base_set_content_element(&wxt_ptr->base, NULL);
+    wxt_ptr->surface_ptr = NULL;
+
+    // The client asks before its initial commit: No output yet.
+    td_ptr->wlr_xdg_toplevel.requested.fullscreen = true;
+    wl_signal_emit(&td_ptr->wlr_xdg_toplevel.events.request_fullscreen, NULL);
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmtk_window_is_fullscreen(w));
+
+    // Initial commit, then the first buffer: Mapped, and asked to go
+    // fullscreen.
+    td_ptr->wlr_xdg_surface.initialized = true;
+    td_ptr->wlr_xdg_surface.current.geometry.width = 200;
+    td_ptr->wlr_xdg_surface.current.geometry.height = 100;
+    wl_signal_emit(&td_ptr->wlr_surface.events.commit, NULL);
+    td_ptr->set_fullscreen_calls = 0;
+    wl_signal_emit(&td_ptr->wlr_surface.events.map, NULL);
+    BS_TEST_VERIFY_NEQ(test_ptr, NULL, wlmtk_window_get_workspace(w));
+    BS_TEST_VERIFY_EQ(test_ptr, 1, td_ptr->set_fullscreen_calls);
+    BS_TEST_VERIFY_TRUE(test_ptr, td_ptr->set_fullscreen_value);
+
+    // Only once: Mapping again does not ask again.
+    wl_signal_emit(&td_ptr->wlr_surface.events.unmap, NULL);
+    td_ptr->set_fullscreen_calls = 0;
+    wl_signal_emit(&td_ptr->wlr_surface.events.map, NULL);
+    BS_TEST_VERIFY_EQ(test_ptr, 0, td_ptr->set_fullscreen_calls);
+
+    wl_signal_emit(&td_ptr->wlr_surface.events.unmap, NULL);
+    wlmaker_xdg_toplevel_destroy(wxt_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
 /** Tests set_size requests. */
 void _wlmaker_xdg_toplevel_test_size(bs_test_t *test_ptr)
 {
@@ -1304,6 +1628,29 @@ void _wlmaker_xdg_toplevel_test_size(bs_test_t *test_ptr)
     BS_TEST_VERIFY_EQ(test_ptr, 1, td_ptr->set_size_calls);
     BS_TEST_VERIFY_EQ(test_ptr, 10, td_ptr->set_size_width);
     BS_TEST_VERIFY_EQ(test_ptr, 20, td_ptr->set_size_height);
+
+    // The client has not caught up yet, eg. it is out of view and does not
+    // draw. The next size is sent nonetheless.
+    wxt_ptr->set_size_serial = 5;
+    b.height = 30;
+    wl_signal_emit(
+        &wlmtk_window_events(wxt_ptr->window_ptr)->request_size, &b);
+    BS_TEST_VERIFY_EQ(test_ptr, 2, td_ptr->set_size_calls);
+    BS_TEST_VERIFY_EQ(test_ptr, 30, td_ptr->set_size_height);
+
+    // While resizing, it waits for the client: The latest is sent then.
+    wlmtk_window_set_resize_edges(wxt_ptr->window_ptr, WLR_EDGE_BOTTOM);
+    wxt_ptr->set_size_serial = 6;
+    for (b.height = 40; b.height < 43; ++b.height) {
+        wl_signal_emit(
+            &wlmtk_window_events(wxt_ptr->window_ptr)->request_size, &b);
+    }
+    wl_signal_emit(&td_ptr->wlr_surface.events.commit, NULL);
+    BS_TEST_VERIFY_EQ(test_ptr, 2, td_ptr->set_size_calls);
+    td_ptr->wlr_xdg_surface.current.configure_serial = 6;
+    wl_signal_emit(&td_ptr->wlr_surface.events.commit, NULL);
+    BS_TEST_VERIFY_EQ(test_ptr, 3, td_ptr->set_size_calls);
+    BS_TEST_VERIFY_EQ(test_ptr, 42, td_ptr->set_size_height);
 
     wlmaker_xdg_toplevel_destroy(wxt_ptr);
 }

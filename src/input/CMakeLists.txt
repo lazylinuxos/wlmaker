@@ -15,10 +15,14 @@
 cmake_minimum_required(VERSION 3.13)
 set(public_header_files
   cursor.h
+  key_send.h
   keyboard.h
   manager.h)
+pkg_check_modules(PIXMAN REQUIRED IMPORTED_TARGET pixman-1)
+
 add_library(wlminput_lib STATIC
   cursor.c
+  key_send.c
   keyboard.c
   pointer.c
   manager.c)
@@ -54,6 +58,7 @@ target_link_libraries(
   wlmtoolkit_lib
   PRIVATE
   Libinput::Libinput
+  PkgConfig::PIXMAN
   PkgConfig::WAYLAND_SERVER
   PkgConfig::WLROOTS
   PkgConfig::XKBCOMMON

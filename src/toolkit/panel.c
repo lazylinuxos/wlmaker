@@ -157,6 +157,49 @@ void wlmtk_panel_commit(
 }
 
 /* ------------------------------------------------------------------------- */
+void wlmtk_panel_set_docked(wlmtk_panel_t *panel_ptr, bool docked)
+{
+    panel_ptr->docked = docked;
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmtk_panel_set_covering(wlmtk_panel_t *panel_ptr, bool covering)
+{
+    panel_ptr->covering = covering;
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmtk_panel_set_drag_offset(wlmtk_panel_t *panel_ptr, int x, int y)
+{
+    int dx = x - panel_ptr->drag_x;
+    int dy = y - panel_ptr->drag_y;
+    if (0 == dx && 0 == dy) return;
+    panel_ptr->drag_x = x;
+    panel_ptr->drag_y = y;
+
+    wlmtk_element_t *element_ptr = wlmtk_panel_element(panel_ptr);
+    int element_x, element_y;
+    wlmtk_element_get_position(element_ptr, &element_x, &element_y);
+    wlmtk_element_set_position(element_ptr, element_x + dx, element_y + dy);
+}
+
+/* ------------------------------------------------------------------------- */
+bool wlmtk_panel_spans_full_edge(const wlmtk_panel_t *panel_ptr)
+{
+    if (panel_ptr->covering ||
+        0 >= panel_ptr->positioning.exclusive_zone) return false;
+    const uint32_t a = panel_ptr->positioning.anchor;
+    const uint32_t h = WLR_EDGE_LEFT | WLR_EDGE_RIGHT;
+    const uint32_t v = WLR_EDGE_TOP | WLR_EDGE_BOTTOM;
+    // Across the whole width, at the top or the bottom. Or along the whole
+    // height, at the left or the right.
+    return (h == (a & h) && (WLR_EDGE_TOP == (a & v) ||
+                             WLR_EDGE_BOTTOM == (a & v))) ||
+        (v == (a & v) && (WLR_EDGE_LEFT == (a & h) ||
+                          WLR_EDGE_RIGHT == (a & h)));
+}
+
+/* ------------------------------------------------------------------------- */
 struct wlr_box wlmtk_panel_compute_dimensions(
     const wlmtk_panel_t *panel_ptr,
     const struct wlr_box *full_area_ptr,

@@ -32,6 +32,18 @@ waylandprotocol_add(
 
 waylandprotocol_add(
   wlmaker_protocols
+  BASE_NAME wlmaker-dock-control-unstable-v1
+  PROTOCOL_FILE "wlmaker-dock-control-unstable-v1.xml"
+  SIDE server)
+
+waylandprotocol_add(
+  wlmaker_protocols
+  BASE_NAME gtk-shell
+  PROTOCOL_FILE "${PROJECT_SOURCE_DIR}/third_party/protocols/gtk-shell.xml"
+  SIDE server)
+
+waylandprotocol_add(
+  wlmaker_protocols
   BASE_NAME ext-input-observation-v1
   PROTOCOL_FILE "ext-input-observation-v1.xml"
   SIDE server)

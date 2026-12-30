@@ -87,6 +87,29 @@ void wlmtk_surface_destroy(wlmtk_surface_t *surface_ptr);
 wlmtk_element_t *wlmtk_surface_element(wlmtk_surface_t *surface_ptr);
 
 /**
+ * Crops an XDG surface to its window geometry (without the client's own
+ * shadows and resize margins), eg. while the window has the server's frame.
+ *
+ * @param surface_ptr
+ * @param clip
+ */
+void wlmtk_surface_set_clip_to_geometry(wlmtk_surface_t *surface_ptr,
+                                        bool clip);
+
+/**
+ * Shows only the given rectangles of the surface, eg. an X11 dock-app's
+ * shape. Kept across commits and new scene nodes, and combined with the
+ * other clips.
+ *
+ * @param surface_ptr
+ * @param rects_ptr           In surface coordinates.
+ * @param rects               Number of rectangles. 0: The whole surface.
+ */
+void wlmtk_surface_set_shape(wlmtk_surface_t *surface_ptr,
+                             const struct wlr_box *rects_ptr,
+                             size_t rects);
+
+/**
  * Returns committed size of the surface.
  *
  * @param surface_ptr

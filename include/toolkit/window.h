@@ -39,6 +39,7 @@ typedef struct _wlmtk_window_style_ref_t wlmtk_window_style_ref_t;
 #include "menu.h"
 #include "resizebar.h"  // IWYU pragma: keep
 #include "style.h"
+#include "tabbar.h"
 #include "util.h"
 #include "workspace.h"  // IWYU pragma: keep
 
@@ -93,6 +94,26 @@ typedef struct {
      * Takes a `bool` as argument, specifying whether to enable maximized.
      */
     struct wl_signal          request_maximized;
+
+    /**
+     * Signals that the window moved on the workspace (placed, dragged, or
+     * resized at the left or top edge). Eg. for XWayland, which needs the
+     * X window's position to match, for the client's popups.
+     */
+    struct wl_signal          position_changed;
+
+    /** Signals that the window, with its decoration, has another size. */
+    struct wl_signal          size_changed;
+
+    /**
+     * Signals that the window's tiled edges changed (snapped to a zone or
+     * tiled: the client may drop its shadows and rounded corners). Takes a
+     * `uint32_t*` with the WLR_EDGE_* bitmask.
+     */
+    struct wl_signal          tiled_changed;
+
+    /** Signals that the window's title changed. */
+    struct wl_signal          title_changed;
 } wlmtk_window_events_t;
 
 /** Style options for the window. */
@@ -181,8 +202,112 @@ wlmtk_window_t *wlmtk_window_from_element(wlmtk_element_t *element_ptr);
  */
 struct wlr_box wlmtk_window_get_bounding_box(wlmtk_window_t *window_ptr);
 
+/** @return The window's properties, see `WLMTK_WINDOW_PROPERTY_*`. */
+uint32_t wlmtk_window_get_properties(wlmtk_window_t *window_ptr);
+
+/**
+ * Places the window so that its bounding box (with decorations) becomes
+ * `box_ptr`: Moves it and requests the matching content size. For window
+ * organizers (zones, tiling). Un-maximizes; ignored when fullscreen.
+ *
+ * @param window_ptr
+ * @param box_ptr             In layout coordinates.
+ */
+void wlmtk_window_request_bounding_box(
+    wlmtk_window_t *window_ptr,
+    const struct wlr_box *box_ptr);
+
+/**
+ * Requests a size for the window, as in
+ * @ref wlmtk_window_request_bounding_box, without moving it.
+ *
+ * @param window_ptr
+ * @param width               With the decorations.
+ * @param height              With the decorations.
+ */
+void wlmtk_window_request_bounding_size(
+    wlmtk_window_t *window_ptr,
+    int width,
+    int height);
+
+/**
+ * Stores the minimum content size the client asks for (xdg_toplevel
+ * min_width/min_height, or the X11 WM_NORMAL_HINTS). 0: No minimum.
+ *
+ * @param window_ptr
+ * @param width
+ * @param height
+ */
+void wlmtk_window_set_min_size(
+    wlmtk_window_t *window_ptr,
+    int width,
+    int height);
+
+/**
+ * Minimum size of the bounding box: The client's minimum content size plus
+ * the decoration. For window organizers, to tell whether a window fits a
+ * cell. Each dimension is 0 when the client sets no minimum for it.
+ *
+ * @param window_ptr
+ * @param width_ptr
+ * @param height_ptr
+ */
+void wlmtk_window_get_min_bounding_size(
+    wlmtk_window_t *window_ptr,
+    int *width_ptr,
+    int *height_ptr);
+
 /** Helper: Indicates that the position has changed. */
 void wlmtk_window_position_changed(wlmtk_window_t *window_ptr);
+
+/**
+ * Sets the edges at which the window is tiled (WLR_EDGE_* bitmask, 0 for a
+ * free window), and tells the client through @ref
+ * wlmtk_window_events_t::tiled_changed when they change.
+ *
+ * @param window_ptr
+ * @param edges
+ */
+void wlmtk_window_set_tiled_edges(wlmtk_window_t *window_ptr, uint32_t edges);
+
+/**
+ * Whether the window's size is given: Tiled, maximized or fullscreen. The
+ * client's own wishes for a size do not count then.
+ *
+ * @param window_ptr
+ */
+bool wlmtk_window_is_size_given(const wlmtk_window_t *window_ptr);
+
+/**
+ * Whether the window has no decorations and is as large as the output: A game
+ * in borderless fullscreen.
+ *
+ * @param window_ptr
+ * @param output_box_ptr
+ */
+bool wlmtk_window_covers_output(
+    wlmtk_window_t *window_ptr,
+    const struct wlr_box *output_box_ptr);
+
+/**
+ * Has a free window fit into `to_ptr`: Moves it, and asks for a smaller size
+ * where it is too large, down to the client's minimum.
+ *
+ * Only along the axes where it was within `from_ptr`: What the user has put
+ * across the edge of the area stays there. Leaves alone a window whose size is
+ * given (@ref wlmtk_window_is_size_given), that is being resized, or that
+ * covers the output (@ref wlmtk_window_covers_output).
+ *
+ * @param window_ptr
+ * @param was_ptr             Where the window was, in layout coordinates.
+ * @param from_ptr
+ * @param to_ptr
+ */
+void wlmtk_window_fit(
+    wlmtk_window_t *window_ptr,
+    const struct wlr_box *was_ptr,
+    const struct wlr_box *from_ptr,
+    const struct wlr_box *to_ptr);
 
 /**
  * Sets properties for the window.
@@ -224,6 +349,7 @@ const wlmtk_util_client_t *wlmtk_window_get_client_ptr(
  * @param window_ptr
  * @param wlr_output_ptr      Output to consider when requesting a window as
  *                            fullscreen. Can be NULL to indicate no preference.
+ *                            Ignored once it is not in the output layout.
  */
 void wlmtk_window_set_preferred_wlr_output(
     wlmtk_window_t *window_ptr,
@@ -267,6 +393,77 @@ bool wlmtk_window_set_title(
  *     never be NULL.
  */
 const char *wlmtk_window_get_title(wlmtk_window_t *window_ptr);
+
+/**
+ * Sets the application's identity: The xdg-shell app ID, or for X11 clients
+ * the class and instance of WM_CLASS. Used to match per-application rules;
+ * not shown to the user.
+ *
+ * @param window_ptr
+ * @param app_id_ptr          App ID or WM_CLASS class. May be NULL.
+ * @param instance_ptr        WM_CLASS instance, or the app ID. May be NULL.
+ *
+ * @return true on success.
+ */
+bool wlmtk_window_set_app_id(
+    wlmtk_window_t *window_ptr,
+    const char *app_id_ptr,
+    const char *instance_ptr);
+
+/** @return The app ID (or WM_CLASS class), or NULL if not known. */
+const char *wlmtk_window_get_app_id(wlmtk_window_t *window_ptr);
+
+/** @return The WM_CLASS instance (or the app ID), or NULL if not known. */
+const char *wlmtk_window_get_instance(wlmtk_window_t *window_ptr);
+
+/**
+ * Marks the window as a dialog: It has a parent, is modal, or declares
+ * itself as a dialog. Window organizers leave dialogs alone.
+ */
+void wlmtk_window_set_dialog(wlmtk_window_t *window_ptr, bool dialog);
+
+/** @return Whether the window is a dialog. */
+bool wlmtk_window_is_dialog(wlmtk_window_t *window_ptr);
+
+/**
+ * Sets the window that `window_ptr` belongs to, eg. the application's window
+ * for a dialog. The workspace keeps `window_ptr` above it.
+ *
+ * Ends when either of the windows is destroyed. A cycle is refused.
+ *
+ * @param window_ptr
+ * @param parent_ptr          NULL for none.
+ */
+void wlmtk_window_set_parent(
+    wlmtk_window_t *window_ptr,
+    wlmtk_window_t *parent_ptr);
+
+/** @return The window that `window_ptr` belongs to, or NULL. */
+wlmtk_window_t *wlmtk_window_get_parent(wlmtk_window_t *window_ptr);
+
+/** @return Whether `window_ptr` is `ancestor_ptr`, or belongs to it. */
+bool wlmtk_window_belongs_to(
+    wlmtk_window_t *window_ptr,
+    wlmtk_window_t *ancestor_ptr);
+
+/**
+ * Sets whether the window is modal: While it is mapped, its parent (and the
+ * windows that one belongs to) takes no input.
+ */
+void wlmtk_window_set_modal(wlmtk_window_t *window_ptr, bool modal);
+
+/** Returns whether the window is modal, see @ref wlmtk_window_set_modal. */
+bool wlmtk_window_is_modal(wlmtk_window_t *window_ptr);
+
+/**
+ * Returns the modal dialog that `window_ptr` waits for.
+ *
+ * With nested dialogs, the innermost one: It is not blocked itself. May be
+ * minimized, or on another workspace.
+ *
+ * @return `window_ptr` itself, if nothing blocks it.
+ */
+wlmtk_window_t *wlmtk_window_get_blocker(wlmtk_window_t *window_ptr);
 
 /**
  * Sets the window as activated, depending on the argument's value.
@@ -339,9 +536,33 @@ void wlmtk_window_request_close(wlmtk_window_t *window_ptr);
 /**
  * Requests to minimize (iconify) the window.
  *
+ * The window is hidden, but remains on its workspace, and in the task list.
+ * Raising the window (@ref wlmtk_workspace_raise_window) restores it.
+ *
  * @param window_ptr
  */
 void wlmtk_window_request_minimize(wlmtk_window_t *window_ptr);
+
+/**
+ * @return Whether the window was placed already, ie. received its initial
+ *     position from @ref wlmtk_workspace_map_window. Private: For workspace.
+ */
+bool wlmtk_window_is_placed(wlmtk_window_t *window_ptr);
+
+/** Marks the window as placed. Private: To be called by workspace only. */
+void wlmtk_window_set_placed(wlmtk_window_t *window_ptr);
+
+/** @return Whether the window is minimized. */
+bool wlmtk_window_is_minimized(wlmtk_window_t *window_ptr);
+
+/**
+ * Sets the window's minimized state. Private: To be called by the workspace
+ * only. Emits @ref wlmtk_window_events_t::state_changed.
+ *
+ * @param window_ptr
+ * @param minimized
+ */
+void wlmtk_window_set_minimized(wlmtk_window_t *window_ptr, bool minimized);
 
 /**
  * Requests the window to be fullscreen (or end fullscreen).
@@ -434,6 +655,18 @@ void wlmtk_window_set_server_side_decorated(
     bool decorated);
 
 /**
+ * Sets the tabs shown above the title bar. They are hidden in fullscreen.
+ *
+ * @param window_ptr
+ * @param tabs_ptr            NULL for no tabs.
+ *
+ * @return Whether the decoration's size changed.
+ */
+bool wlmtk_window_set_tabs(
+    wlmtk_window_t *window_ptr,
+    const wlmtk_tabs_t *tabs_ptr);
+
+/**
  * Sets window options (currently: the modifier to move when dragging).
  *
  * @param window_ptr
@@ -442,6 +675,18 @@ void wlmtk_window_set_server_side_decorated(
 void wlmtk_window_set_options(
     wlmtk_window_t *window_ptr,
     uint32_t move_modifier);
+
+/**
+ * Sets a second drag modifier (a combination, eg. Ctrl+Alt): The left button
+ * moves the window, the right one resizes it from the nearest edge or
+ * corner, from anywhere in the window. The click does not reach the client.
+ *
+ * @param window_ptr
+ * @param drag_modifier       WLR_MODIFIER_* bits; 0 turns it off.
+ */
+void wlmtk_window_set_drag_modifier(
+    wlmtk_window_t *window_ptr,
+    uint32_t drag_modifier);
 
 /**
  * Sets @ref wlmtk_window_t::workspace_ptr.

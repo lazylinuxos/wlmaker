@@ -88,6 +88,67 @@ void wlmtk_workspace_get_details(
     int *index_ptr);
 
 /**
+ * Renames the workspace.
+ *
+ * @param workspace_ptr
+ * @param name_ptr
+ *
+ * @return false if out of memory. The name stays as it was, then.
+ */
+bool wlmtk_workspace_set_name(
+    wlmtk_workspace_t *workspace_ptr,
+    const char *name_ptr);
+
+/**
+ * Sets the output the workspace is bound to, and has the windows move there.
+ * To be called through @ref wlmtk_desktop_set_workspace_output.
+ *
+ * @param workspace_ptr
+ * @param wlr_output_ptr      NULL to span all outputs.
+ */
+void wlmtk_workspace_set_wlr_output(
+    wlmtk_workspace_t *workspace_ptr,
+    struct wlr_output *wlr_output_ptr);
+
+/**
+ * Moves the window from one area to another, eg. of outputs: To the same place
+ * there, as far as it fits. A window that is there already stays.
+ *
+ * @param window_ptr          Must be mapped.
+ * @param from_ptr
+ * @param to_ptr
+ */
+void wlmtk_workspace_shift_window(
+    wlmtk_window_t *window_ptr,
+    const struct wlr_box *from_ptr,
+    const struct wlr_box *to_ptr);
+
+/**
+ * @param workspace_ptr
+ *
+ * @return The output the workspace is bound to, or NULL if it spans them all.
+ */
+struct wlr_output *wlmtk_workspace_get_wlr_output(
+    wlmtk_workspace_t *workspace_ptr);
+
+/**
+ * Shows or hides the workspace's windows. To be called by the desktop, which
+ * has the workspaces of an output take turns.
+ *
+ * @param workspace_ptr
+ * @param shown
+ */
+void wlmtk_workspace_set_shown(wlmtk_workspace_t *workspace_ptr, bool shown);
+
+/**
+ * @param workspace_ptr
+ *
+ * @return Whether the workspace is on an output. Of these, only the desktop's
+ *     current one is also enabled.
+ */
+bool wlmtk_workspace_shown(wlmtk_workspace_t *workspace_ptr);
+
+/**
  * Refresh the output layout.
  *
  * Should be called whenever @ref wlmtk_workspace_t::wlr_output_layout_ptr is
@@ -188,6 +249,30 @@ void wlmtk_workspace_unmap_window(wlmtk_workspace_t *workspace_ptr,
                                    wlmtk_window_t *window_ptr);
 
 /**
+ * Moves a mapped window to another workspace of the desktop. It stays mapped,
+ * with its position and states (minimized, fullscreen), and gets the focus
+ * once that workspace is the current one.
+ *
+ * @param window_ptr
+ * @param to_ptr
+ */
+void wlmtk_workspace_transfer_window(
+    wlmtk_window_t *window_ptr,
+    wlmtk_workspace_t *to_ptr);
+
+/**
+ * Transfers the window, as @ref wlmtk_workspace_transfer_window, for a move
+ * the user asked for: To a workspace bound to another output, the window goes
+ * to the same place on that output.
+ *
+ * @param window_ptr
+ * @param to_ptr
+ */
+void wlmtk_workspace_send_window(
+    wlmtk_window_t *window_ptr,
+    wlmtk_workspace_t *to_ptr);
+
+/**
  * Sets the window's position.
  *
  * @param workspace_ptr
@@ -249,7 +334,23 @@ void wlmtk_workspace_begin_window_resize(
     wlmtk_window_t *window_ptr,
     uint32_t edges);
 
-/** Acticates `window_ptr`. Will de-activate an earlier window. */
+/**
+ * Sets the button whose release ends the next move or resize (BTN_LEFT by
+ * default; back to it when the move or resize ends).
+ *
+ * @param workspace_ptr
+ * @param button              linux/input-event-codes.h
+ */
+void wlmtk_workspace_set_release_button(
+    wlmtk_workspace_t *workspace_ptr,
+    uint32_t button);
+
+/**
+ * Activates `window_ptr`. Will de-activate an earlier window.
+ *
+ * If it waits for a modal dialog (@ref wlmtk_window_get_blocker), the dialog
+ * is brought up and activated instead.
+ */
 void wlmtk_workspace_activate_window(
     wlmtk_workspace_t *workspace_ptr,
     wlmtk_window_t *window_ptr);
@@ -280,8 +381,83 @@ void wlmtk_workspace_activate_previous_window(
 void wlmtk_workspace_activate_next_window(
     wlmtk_workspace_t *workspace_ptr);
 
-/** Raises `window_ptr`: Will show it atop all other windows. */
+/**
+ * Lowers `window_ptr`: Will show it below all other windows, but the one it
+ * belongs to. It stays activated, if it was. A fullscreen window is not
+ * lowered.
+ */
+void wlmtk_workspace_lower_window(
+    wlmtk_workspace_t *workspace_ptr,
+    wlmtk_window_t *window_ptr);
+
+/**
+ * Raises `window_ptr` if another visible window above overlaps it, and lowers
+ * it otherwise. As Window Maker's RaiseLowerKey. Full-screen windows do not
+ * count. A minimized window is restored.
+ */
+void wlmtk_workspace_raise_lower_window(
+    wlmtk_workspace_t *workspace_ptr,
+    wlmtk_window_t *window_ptr);
+
+/**
+ * Raises `window_ptr`: Will show it atop all other windows, but those that
+ * belong to it (@ref wlmtk_window_set_parent). A minimized window is restored.
+ */
 void wlmtk_workspace_raise_window(
+    wlmtk_workspace_t *workspace_ptr,
+    wlmtk_window_t *window_ptr);
+
+/** Hints for placing a window, see @ref wlmtk_workspace_map_window_with_hint. */
+typedef struct {
+    /** Whether the client requested a position: @ref x, @ref y. */
+    bool                      has_position;
+    /** Requested position of the window's top-left, in layout coordinates. */
+    int                       x;
+    /** Requested position of the window's top-left, in layout coordinates. */
+    int                       y;
+    /** For transient windows (eg. dialogs): Parent to center on. Or NULL. */
+    wlmtk_window_t            *parent_ptr;
+    /**
+     * Exactly at @ref x, @ref y, not kept within the usable area (beside
+     * the docks): A window covering an output, eg. a game in borderless
+     * fullscreen.
+     */
+    bool                      exact;
+} wlmtk_window_placement_hint_t;
+
+/**
+ * Maps the window, as @ref wlmtk_workspace_map_window, with hints for its
+ * initial placement.
+ *
+ * @param workspace_ptr
+ * @param window_ptr
+ * @param hint_ptr            May be NULL.
+ */
+void wlmtk_workspace_map_window_with_hint(
+    wlmtk_workspace_t *workspace_ptr,
+    wlmtk_window_t *window_ptr,
+    const wlmtk_window_placement_hint_t *hint_ptr);
+
+/**
+ * The workspace to map a window on that belongs to a mapped one: Next to that
+ * one, unless this would hide it and nothing waits for it.
+ *
+ * @param workspace_ptr       Where it goes otherwise.
+ * @param window_ptr          Its parent must be mapped.
+ */
+wlmtk_workspace_t *wlmtk_workspace_for_transient(
+    wlmtk_workspace_t *workspace_ptr,
+    wlmtk_window_t *window_ptr);
+
+/**
+ * Minimizes `window_ptr`: Hides it, but keeps it on the workspace. If it was
+ * activated, the topmost visible window gets activated instead. Restore it
+ * through @ref wlmtk_workspace_raise_window.
+ *
+ * @param workspace_ptr
+ * @param window_ptr
+ */
+void wlmtk_workspace_minimize_window(
     wlmtk_workspace_t *workspace_ptr,
     wlmtk_window_t *window_ptr);
 

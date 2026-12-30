@@ -24,18 +24,25 @@
 #include <inttypes.h>
 #include <libbase/libbase.h>
 #include <libbase/plist.h>
+#include <libinput.h>
 #include <stdlib.h>
+#include <time.h>
 #include <toolkit/toolkit.h>
 #include <wayland-server-protocol.h>
 #define WLR_USE_UNSTABLE
 #include <wlr/backend.h>
+#include <wlr/backend/libinput.h>
 #include <wlr/types/wlr_input_device.h>
 #include <wlr/types/wlr_keyboard.h>
+#include <wlr/types/wlr_cursor.h>
 #include <wlr/types/wlr_seat.h>
+#include <wlr/types/wlr_virtual_keyboard_v1.h>
+#include <wlr/types/wlr_virtual_pointer_v1.h>
 #undef WLR_USE_UNSTABLE
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include "cursor.h"
+#include "key_send.h"
 #include "keyboard.h"
 #include "pointer.h"
 
@@ -50,9 +57,24 @@ struct _wlmim_t {
     bs_dllist_t               devices;
     /** List of all bound keys, see @ref wlmim_keybinding_t::dlnode */
     bs_dllist_t               keybindings;
+    /** Keyboard grab: gets every key press while set. */
+    wlmim_key_grab_callback_t key_grab_callback;
+    /** Argument to @ref _wlmim_t::key_grab_callback. */
+    void                      *key_grab_ud_ptr;
 
     /** Listener for `new_input` signals raised by `wlr_backend`. */
     struct wl_listener        backend_new_input_device_listener;
+    /** Listener for `destroy` signals raised by `wlr_backend`. */
+    struct wl_listener        backend_destroy_listener;
+
+    /** Virtual keyboard manager. Owned by wl_display. */
+    struct wlr_virtual_keyboard_manager_v1 *wlr_virtual_keyboard_manager_v1_ptr;
+    /** Listener for `new_virtual_keyboard` of the virtual keyboard manager. */
+    struct wl_listener        new_virtual_keyboard_listener;
+    /** Virtual pointer manager. Owned by wl_display. */
+    struct wlr_virtual_pointer_manager_v1 *wlr_virtual_pointer_manager_v1_ptr;
+    /** Listener for `new_virtual_pointer` of the virtual pointer manager. */
+    struct wl_listener        new_virtual_pointer_listener;
 
     /** The last-used group of the keyboard layout. Used when using groups. */
     uint32_t                  last_keyboard_group_index;
@@ -69,12 +91,41 @@ struct _wlmim_t {
 
     /** Active XKB keymap (if dynamically set). */
     struct xkb_keymap         *xkb_keymap_ptr;
+    /** Keymaps for particular keyboards: @ref wlmim_device_keymap::dlnode. */
+    bs_dllist_t               device_keymaps;
+
+    /** The repeating key binding, while its key is held. NULL if none. */
+    wlmim_keybinding_t        *repeat_keybinding_ptr;
+    /** The keyboard whose key it is: Only that one repeats it. */
+    struct wlr_keyboard       *repeat_keyboard_ptr;
+    /** The keyboard whose key is being processed. */
+    struct wlr_keyboard       *event_keyboard_ptr;
+    /** Time of the key being processed. */
+    uint32_t                  event_time_msec;
+    /** Tells about clients that ignore the locale. */
+    wlmim_own_compose_callback_t own_compose_callback;
+    /** Argument to @ref wlmim_t::own_compose_callback. */
+    void                      *own_compose_ud_ptr;
+    /** The acute accent held back. For the seat, not by keyboard. */
+    struct wlmim_acute        acute;
 
     /** wlroots seat. */
     struct wlr_seat           *wlr_seat_ptr;
     /** The compositor's root wrapper. */
     wlmtk_root_t              *root_ptr;
 
+    /** Optional filter for axis events, eg. for wheel bindings. */
+    wlmim_axis_filter_t       axis_filter;
+    /** Argument to @ref wlmim_t::axis_filter. */
+    void                      *axis_filter_ud_ptr;
+    /** Optional filter for button events, eg. to select a window. */
+    wlmim_button_filter_t     button_filter;
+    /** Argument to @ref wlmim_t::button_filter. */
+    void                      *button_filter_ud_ptr;
+    /** Optional filter for swipes. */
+    wlmim_swipe_filter_t      swipe_filter;
+    /** Argument to @ref wlmim_t::swipe_filter. */
+    void                      *swipe_filter_ud_ptr;
 };
 
 /** Wraps an input device. */
@@ -93,6 +144,16 @@ struct wlmim_device {
     wlmim_t                   *input_manager_ptr;
 };
 
+/** The keymap for an item of the 'Devices' array of the 'Keyboard' dict. */
+struct wlmim_device_keymap {
+    /** List node, as an element of @ref wlmim_t::device_keymaps. */
+    bs_dllist_node_t          dlnode;
+    /** The item: To tell the devices. */
+    bspl_dict_t               *dict_ptr;
+    /** The keymap. */
+    struct xkb_keymap         *xkb_keymap_ptr;
+};
+
 /** Internal struct holding a keybinding. */
 struct _wlmim_keybinding_t {
     /** Node within @ref wlmim_t::keybindings. */
@@ -105,13 +166,27 @@ struct _wlmim_keybinding_t {
 
 /** Argument to @ref _wlmim_process_keybinding. */
 struct _wlmim_process_arg {
+    /** Input manager. */
+    wlmim_t *input_manager_ptr;
     /** Keysym. */
     xkb_keysym_t keysym;
     /** Modifiers currently set. */
     uint32_t modifiers;
 };
 
+static void _wlmim_add_input_device(
+    wlmim_t *input_manager_ptr,
+    struct wlr_input_device *wlr_input_device_ptr);
 static void _wlmim_handle_new_input_device(
+    struct wl_listener *listener_ptr,
+    void *data_ptr);
+static void _wlmim_handle_backend_destroy(
+    struct wl_listener *listener_ptr,
+    void *data_ptr);
+static void _wlmim_handle_new_virtual_keyboard(
+    struct wl_listener *listener_ptr,
+    void *data_ptr);
+static void _wlmim_handle_new_virtual_pointer(
     struct wl_listener *listener_ptr,
     void *data_ptr);
 static void _wlmim_handle_destroy_input_device(
@@ -130,12 +205,23 @@ static void _wlmim_device_update_capabilities(
 static void _wlmim_device_configure_keyboard(
     bs_dllist_node_t *dlnode_ptr,
     void *ud_ptr);
+static void _wlmim_device_configure_pointer(
+    bs_dllist_node_t *dlnode_ptr,
+    void *ud_ptr);
 static bool _wlmim_process_keybinding(
     bs_dllist_node_t *dlnode_ptr,
     void *ud_ptr);
 static void _wlmim_unbind_node(
     bs_dllist_node_t *dlnode_ptr,
     void *ud_ptr);
+static uint32_t _wlmim_now_msec(void);
+static void _wlmim_device_keymaps_load(
+    bs_dllist_t *list_ptr,
+    bspl_dict_t *config_dict_ptr);
+static void _wlmim_device_keymaps_flush(bs_dllist_t *list_ptr);
+static struct xkb_keymap *_wlmim_keymap_for_device(
+    wlmim_t *input_manager_ptr,
+    struct wlr_input_device *wlr_input_device_ptr);
 
 /* == Data ================================================================= */
 
@@ -157,6 +243,9 @@ static const bspl_desc_t _wlmim_manager_config[] = {
     BSPL_DESC_DICT("Touchpad", false,
                    wlmim_t, pointer_options, pointer_options,
                    wlmim_pointer_options_desc),
+    BSPL_DESC_DICT("Mouse", false,
+                   wlmim_t, pointer_options, pointer_options.mouse.present,
+                   wlmim_mouse_options_desc),
     BSPL_DESC_DICT("Cursor", false,
                    wlmim_t, cursor_options, cursor_options,
                    wlmim_cursor_options_desc),
@@ -191,6 +280,9 @@ wlmim_t *wlmim_input_manager_create(
         return NULL;
     }
 
+    _wlmim_device_keymaps_load(
+        &input_manager_ptr->device_keymaps, config_dict_ptr);
+
     if (!bspl_decode_dict(
             config_dict_ptr,
             _wlmim_manager_config,
@@ -219,6 +311,40 @@ wlmim_t *wlmim_input_manager_create(
             &wlr_backend_ptr->events.new_input,
             &input_manager_ptr->backend_new_input_device_listener,
             _wlmim_handle_new_input_device);
+        // The backend may go away first, eg. a nested Wayland backend when
+        // the parent compositor terminates.
+        wlmtk_util_connect_listener_signal(
+            &wlr_backend_ptr->events.destroy,
+            &input_manager_ptr->backend_destroy_listener,
+            _wlmim_handle_backend_destroy);
+    }
+
+    if (NULL != wl_display_ptr && NULL != wlr_seat_ptr) {
+        input_manager_ptr->wlr_virtual_keyboard_manager_v1_ptr =
+            wlr_virtual_keyboard_manager_v1_create(wl_display_ptr);
+        if (NULL == input_manager_ptr->wlr_virtual_keyboard_manager_v1_ptr) {
+            bs_log(BS_ERROR, "Failed wlr_virtual_keyboard_manager_v1_create(%p)",
+                   wl_display_ptr);
+            wlmim_input_manager_destroy(input_manager_ptr);
+            return NULL;
+        }
+        wlmtk_util_connect_listener_signal(
+            &input_manager_ptr->wlr_virtual_keyboard_manager_v1_ptr->events.new_virtual_keyboard,
+            &input_manager_ptr->new_virtual_keyboard_listener,
+            _wlmim_handle_new_virtual_keyboard);
+
+        input_manager_ptr->wlr_virtual_pointer_manager_v1_ptr =
+            wlr_virtual_pointer_manager_v1_create(wl_display_ptr);
+        if (NULL == input_manager_ptr->wlr_virtual_pointer_manager_v1_ptr) {
+            bs_log(BS_ERROR, "Failed wlr_virtual_pointer_manager_v1_create(%p)",
+                   wl_display_ptr);
+            wlmim_input_manager_destroy(input_manager_ptr);
+            return NULL;
+        }
+        wlmtk_util_connect_listener_signal(
+            &input_manager_ptr->wlr_virtual_pointer_manager_v1_ptr->events.new_virtual_pointer,
+            &input_manager_ptr->new_virtual_pointer_listener,
+            _wlmim_handle_new_virtual_pointer);
     }
 
     return input_manager_ptr;
@@ -227,6 +353,12 @@ wlmim_t *wlmim_input_manager_create(
 /* ------------------------------------------------------------------------- */
 void wlmim_input_manager_destroy(wlmim_t *input_manager_ptr)
 {
+    wlmtk_util_disconnect_listener(
+        &input_manager_ptr->new_virtual_pointer_listener);
+    wlmtk_util_disconnect_listener(
+        &input_manager_ptr->new_virtual_keyboard_listener);
+    wlmtk_util_disconnect_listener(
+        &input_manager_ptr->backend_destroy_listener);
     wlmtk_util_disconnect_listener(
         &input_manager_ptr->backend_new_input_device_listener);
 
@@ -249,6 +381,7 @@ void wlmim_input_manager_destroy(wlmim_t *input_manager_ptr)
         xkb_keymap_unref(input_manager_ptr->xkb_keymap_ptr);
         input_manager_ptr->xkb_keymap_ptr = NULL;
     }
+    _wlmim_device_keymaps_flush(&input_manager_ptr->device_keymaps);
 
     free(input_manager_ptr);
 }
@@ -273,9 +406,122 @@ bool wlmim_set_style(
 }
 
 /* ------------------------------------------------------------------------- */
+void wlmim_set_button_filter(
+    wlmim_t *input_manager_ptr,
+    wlmim_button_filter_t filter,
+    void *ud_ptr)
+{
+    input_manager_ptr->button_filter = filter;
+    input_manager_ptr->button_filter_ud_ptr = ud_ptr;
+}
+
+/* ------------------------------------------------------------------------- */
+bool wlmim_filter_button(
+    wlmim_t *input_manager_ptr,
+    const struct wlr_pointer_button_event *wlr_pointer_button_event_ptr,
+    uint32_t modifiers)
+{
+    if (NULL == input_manager_ptr->button_filter) return false;
+    return input_manager_ptr->button_filter(
+        input_manager_ptr->button_filter_ud_ptr,
+        wlr_pointer_button_event_ptr,
+        modifiers);
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmim_set_swipe_filter(
+    wlmim_t *input_manager_ptr,
+    wlmim_swipe_filter_t filter,
+    void *ud_ptr)
+{
+    input_manager_ptr->swipe_filter = filter;
+    input_manager_ptr->swipe_filter_ud_ptr = ud_ptr;
+}
+
+/* ------------------------------------------------------------------------- */
+bool wlmim_filter_swipe(
+    wlmim_t *input_manager_ptr,
+    const wlmim_swipe_t *swipe_ptr)
+{
+    if (NULL == input_manager_ptr->swipe_filter) return false;
+    return input_manager_ptr->swipe_filter(
+        input_manager_ptr->swipe_filter_ud_ptr, swipe_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmim_set_cursor_magnification(
+    wlmim_t *input_manager_ptr,
+    double magnification,
+    double max_magnification)
+{
+    if (NULL == input_manager_ptr->cursor_ptr) return;
+    wlmim_cursor_set_magnification(
+        input_manager_ptr->cursor_ptr, magnification, max_magnification);
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmim_set_cursor_override(
+    wlmim_t *input_manager_ptr,
+    struct wlr_buffer *wlr_buffer_ptr,
+    int32_t hotspot_x,
+    int32_t hotspot_y,
+    float scale)
+{
+    if (NULL == input_manager_ptr->cursor_ptr) return;
+    wlmim_cursor_set_override(
+        input_manager_ptr->cursor_ptr, wlr_buffer_ptr,
+        hotspot_x, hotspot_y, scale);
+}
+
+/* ------------------------------------------------------------------------- */
+struct wlr_buffer *wlmim_create_cursor_buffer(
+    wlmim_t *input_manager_ptr,
+    const char *theme_name_ptr,
+    const char *const *names_ptr,
+    int32_t *hotspot_x_ptr,
+    int32_t *hotspot_y_ptr,
+    float *scale_ptr)
+{
+    if (NULL == input_manager_ptr->cursor_ptr) return NULL;
+    return wlmim_cursor_create_xcursor_buffer(
+        input_manager_ptr->cursor_ptr, theme_name_ptr, names_ptr,
+        hotspot_x_ptr, hotspot_y_ptr, scale_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+bool wlmim_cursor_visible(wlmim_t *input_manager_ptr)
+{
+    if (NULL == input_manager_ptr->cursor_ptr) return false;
+    return wlmim_cursor_image_visible(input_manager_ptr->cursor_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
 struct wlr_cursor *wlmim_wlr_cursor(wlmim_t *input_manager_ptr)
 {
     return wlmim_cursor_wlr_cursor(input_manager_ptr->cursor_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmim_set_axis_filter(
+    wlmim_t *input_manager_ptr,
+    wlmim_axis_filter_t filter,
+    void *ud_ptr)
+{
+    input_manager_ptr->axis_filter = filter;
+    input_manager_ptr->axis_filter_ud_ptr = ud_ptr;
+}
+
+/* ------------------------------------------------------------------------- */
+bool wlmim_filter_axis(
+    wlmim_t *input_manager_ptr,
+    const struct wlr_pointer_axis_event *wlr_pointer_axis_event_ptr,
+    uint32_t modifiers)
+{
+    if (NULL == input_manager_ptr->axis_filter) return false;
+    return input_manager_ptr->axis_filter(
+        input_manager_ptr->axis_filter_ud_ptr,
+        wlr_pointer_axis_event_ptr,
+        modifiers);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -320,6 +566,49 @@ void wlmim_input_manager_set_keymap(
 }
 
 /* ------------------------------------------------------------------------- */
+bool wlmim_input_manager_reconfigure(
+    wlmim_t *input_manager_ptr,
+    bspl_dict_t *config_dict_ptr)
+{
+    struct xkb_keymap *xkb_keymap_ptr = wlmim_keyboard_xkb_from_config(
+        config_dict_ptr);
+    if (NULL == xkb_keymap_ptr) {
+        bs_log(BS_WARNING, "Failed to load the keymap from the configuration.");
+        return false;
+    }
+
+    wlmim_t *new_ptr = logged_calloc(1, sizeof(*new_ptr));
+    if (NULL == new_ptr) {
+        xkb_keymap_unref(xkb_keymap_ptr);
+        return false;
+    }
+    if (!bspl_decode_dict(config_dict_ptr, _wlmim_manager_config, new_ptr)) {
+        bs_log(BS_WARNING, "Failed to decode the input configuration.");
+        free(new_ptr);
+        xkb_keymap_unref(xkb_keymap_ptr);
+        return false;
+    }
+    input_manager_ptr->keyboard_options = new_ptr->keyboard_options;
+    input_manager_ptr->pointer_options = new_ptr->pointer_options;
+    input_manager_ptr->cursor_options = new_ptr->cursor_options;
+    bspl_decoded_destroy(_wlmim_manager_config, new_ptr);
+    free(new_ptr);
+
+    _wlmim_device_keymaps_flush(&input_manager_ptr->device_keymaps);
+    _wlmim_device_keymaps_load(
+        &input_manager_ptr->device_keymaps, config_dict_ptr);
+
+    // Applies the keymap and the keyboard options to all keyboards.
+    wlmim_input_manager_set_keymap(input_manager_ptr, xkb_keymap_ptr);
+    xkb_keymap_unref(xkb_keymap_ptr);
+    bs_dllist_for_each(
+        &input_manager_ptr->devices,
+        _wlmim_device_configure_pointer,
+        input_manager_ptr);
+    return true;
+}
+
+/* ------------------------------------------------------------------------- */
 void wlmim_input_manager_set_repeat_info(
     wlmim_t *input_manager_ptr,
     int32_t rate,
@@ -356,6 +645,9 @@ void wlmim_unbind_key(
     wlmim_t *input_manager_ptr,
     wlmim_keybinding_t *keybinding_ptr)
 {
+    if (input_manager_ptr->repeat_keybinding_ptr == keybinding_ptr) {
+        wlmim_end_key_repeat(input_manager_ptr, NULL);
+    }
     bs_dllist_remove(
         &input_manager_ptr->keybindings,
         &keybinding_ptr->dlnode);
@@ -374,8 +666,148 @@ bool wlmim_process_key(
         bs_log(BS_DEBUG, "Process key '%s' (sym %d, modifiers %"PRIx32")",
                keysym_name, keysym, modifiers);
     }
-    struct _wlmim_process_arg a = { .keysym = keysym, .modifiers = modifiers };
+    if (NULL != im_ptr->key_grab_callback) {
+        // A modal part of the compositor (eg. the zone picker) has the
+        // keyboard: The presses it consumes run no binding. One it declines
+        // goes on as usual.
+        if (im_ptr->key_grab_callback(
+                keysym, modifiers, im_ptr->key_grab_ud_ptr)) return true;
+    }
+    struct _wlmim_process_arg a = {
+        .input_manager_ptr = im_ptr,
+        .keysym = keysym,
+        .modifiers = modifiers
+    };
     return bs_dllist_any(&im_ptr->keybindings, _wlmim_process_keybinding, &a);
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmim_set_key_grab(
+    wlmim_t *im_ptr,
+    wlmim_key_grab_callback_t callback,
+    void *ud_ptr)
+{
+    im_ptr->key_grab_callback = callback;
+    im_ptr->key_grab_ud_ptr = ud_ptr;
+}
+
+/* ------------------------------------------------------------------------- */
+bool wlmim_has_key_grab(wlmim_t *im_ptr)
+{
+    return NULL != im_ptr->key_grab_callback;
+}
+
+/* ------------------------------------------------------------------------- */
+bool wlmim_key_repeats(wlmim_t *input_manager_ptr)
+{
+    return NULL != input_manager_ptr->repeat_keybinding_ptr;
+}
+
+/* ------------------------------------------------------------------------- */
+bool wlmim_repeat_key(
+    wlmim_t *input_manager_ptr,
+    struct wlr_keyboard *wlr_keyboard_ptr)
+{
+    wlmim_keybinding_t *keybinding_ptr =
+        input_manager_ptr->repeat_keybinding_ptr;
+    if (NULL == keybinding_ptr ||
+        wlr_keyboard_ptr != input_manager_ptr->repeat_keyboard_ptr) {
+        return false;
+    }
+    // As for the key itself, eg. to type a combo by AppKey.
+    struct wlr_keyboard *event_keyboard_ptr =
+        input_manager_ptr->event_keyboard_ptr;
+    uint32_t event_time_msec = input_manager_ptr->event_time_msec;
+    wlmim_set_event_keyboard(
+        input_manager_ptr, wlr_keyboard_ptr, _wlmim_now_msec());
+    bool used = keybinding_ptr->callback(keybinding_ptr->keybinding_combo_ptr);
+    wlmim_set_event_keyboard(
+        input_manager_ptr, event_keyboard_ptr, event_time_msec);
+    // Not used (eg. the session got locked), or unbound by the callback.
+    if (!used) wlmim_end_key_repeat(input_manager_ptr, NULL);
+    return NULL != input_manager_ptr->repeat_keybinding_ptr;
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmim_end_key_repeat(
+    wlmim_t *input_manager_ptr,
+    struct wlr_keyboard *wlr_keyboard_ptr)
+{
+    if (NULL != wlr_keyboard_ptr &&
+        wlr_keyboard_ptr != input_manager_ptr->repeat_keyboard_ptr) return;
+    input_manager_ptr->repeat_keybinding_ptr = NULL;
+    input_manager_ptr->repeat_keyboard_ptr = NULL;
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmim_set_event_keyboard(
+    wlmim_t *input_manager_ptr,
+    struct wlr_keyboard *wlr_keyboard_ptr,
+    uint32_t time_msec)
+{
+    input_manager_ptr->event_keyboard_ptr = wlr_keyboard_ptr;
+    input_manager_ptr->event_time_msec = time_msec;
+}
+
+/* ------------------------------------------------------------------------- */
+bool wlmim_send_combo(
+    wlmim_t *input_manager_ptr,
+    uint32_t modifiers,
+    xkb_keysym_t keysym)
+{
+    struct wlr_keyboard *wlr_keyboard_ptr =
+        input_manager_ptr->event_keyboard_ptr;
+    uint32_t time_msec = input_manager_ptr->event_time_msec;
+    // Not from a key (eg. from a menu): As from the seat's keyboard.
+    if (NULL == wlr_keyboard_ptr && NULL != input_manager_ptr->wlr_seat_ptr) {
+        wlr_keyboard_ptr = wlr_seat_get_keyboard(input_manager_ptr->wlr_seat_ptr);
+        time_msec = _wlmim_now_msec();
+    }
+    struct wlmim_key key;
+    if (NULL == wlr_keyboard_ptr) return false;
+    if (!wlmim_key_lookup_any_layout(
+            wlr_keyboard_ptr->keymap,
+            wlr_keyboard_ptr->modifiers.group,
+            0,
+            keysym,
+            &key)) return false;
+    return wlmim_key_send(
+        input_manager_ptr->wlr_seat_ptr,
+        wlr_keyboard_ptr,
+        time_msec,
+        &key,
+        modifiers);
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmim_set_own_compose_callback(
+    wlmim_t *input_manager_ptr,
+    wlmim_own_compose_callback_t callback,
+    void *ud_ptr)
+{
+    input_manager_ptr->own_compose_callback = callback;
+    input_manager_ptr->own_compose_ud_ptr = ud_ptr;
+}
+
+/* ------------------------------------------------------------------------- */
+bool wlmim_acute_cedilla(wlmim_t *input_manager_ptr)
+{
+    switch (input_manager_ptr->keyboard_options.acute_cedilla) {
+    case WLMIM_ACUTE_CEDILLA_ALWAYS:
+        return true;
+    case WLMIM_ACUTE_CEDILLA_CHROMIUM:
+        return (NULL != input_manager_ptr->own_compose_callback &&
+                input_manager_ptr->own_compose_callback(
+                    input_manager_ptr->own_compose_ud_ptr));
+    default:
+        return false;
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+struct wlmim_acute *wlmim_acute_state(wlmim_t *input_manager_ptr)
+{
+    return &input_manager_ptr->acute;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -389,25 +821,22 @@ const struct wlmim_cursor_options *wlmim_cursor_options(
 
 /* ------------------------------------------------------------------------- */
 /**
- * Handler for the `new_input` signal raised by `wlr_backend`.
+ * Adds an input device: Creates the keyboard or pointer handle, registers it
+ * and updates the seat's capabilities.
  *
- * @param listener_ptr
- * @param data_ptr
+ * @param input_manager_ptr
+ * @param wlr_input_device_ptr
  */
-void _wlmim_handle_new_input_device(
-    struct wl_listener *listener_ptr,
-    void *data_ptr)
+void _wlmim_add_input_device(
+    wlmim_t *input_manager_ptr,
+    struct wlr_input_device *wlr_input_device_ptr)
 {
-    struct wlr_input_device *wlr_input_device_ptr = data_ptr;
-    wlmim_t *input_manager_ptr = BS_CONTAINER_OF(
-        listener_ptr, wlmim_t, backend_new_input_device_listener);
-
     void *handle_ptr = NULL;
     switch (wlr_input_device_ptr->type) {
     case WLR_INPUT_DEVICE_KEYBOARD:
         handle_ptr = wlmim_keyboard_create(
             input_manager_ptr,
-            input_manager_ptr->xkb_keymap_ptr,
+            _wlmim_keymap_for_device(input_manager_ptr, wlr_input_device_ptr),
             &input_manager_ptr->keyboard_options,
             wlr_keyboard_from_input_device(wlr_input_device_ptr),
             input_manager_ptr->wlr_seat_ptr,
@@ -472,6 +901,91 @@ void _wlmim_handle_new_input_device(
         _wlmim_device_update_capabilities,
         &capabilities);
     wlr_seat_set_capabilities(input_manager_ptr->wlr_seat_ptr, capabilities);
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * Handler for the `new_input` signal raised by `wlr_backend`.
+ *
+ * @param listener_ptr
+ * @param data_ptr            Points to the new struct wlr_input_device.
+ */
+void _wlmim_handle_new_input_device(
+    struct wl_listener *listener_ptr,
+    void *data_ptr)
+{
+    wlmim_t *input_manager_ptr = BS_CONTAINER_OF(
+        listener_ptr, wlmim_t, backend_new_input_device_listener);
+    _wlmim_add_input_device(input_manager_ptr, data_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * Handler for `new_virtual_keyboard` of `wlr_virtual_keyboard_manager_v1`.
+ *
+ * Adds the virtual keyboard like any other keyboard device. It keeps the
+ * keymap provided by the client, see @ref wlmim_keyboard_configure.
+ *
+ * @param listener_ptr
+ * @param data_ptr            Points to struct wlr_virtual_keyboard_v1.
+ */
+void _wlmim_handle_new_virtual_keyboard(
+    struct wl_listener *listener_ptr,
+    void *data_ptr)
+{
+    wlmim_t *input_manager_ptr = BS_CONTAINER_OF(
+        listener_ptr, wlmim_t, new_virtual_keyboard_listener);
+    struct wlr_virtual_keyboard_v1 *wlr_virtual_keyboard_v1_ptr = data_ptr;
+
+    _wlmim_add_input_device(
+        input_manager_ptr,
+        &wlr_virtual_keyboard_v1_ptr->keyboard.base);
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * Handler for `new_virtual_pointer` of `wlr_virtual_pointer_manager_v1`.
+ *
+ * Adds the virtual pointer like any other pointer device, and maps it to
+ * the output suggested by the client, if any.
+ *
+ * @param listener_ptr
+ * @param data_ptr            Points to a struct
+ *                            wlr_virtual_pointer_v1_new_pointer_event.
+ */
+void _wlmim_handle_new_virtual_pointer(
+    struct wl_listener *listener_ptr,
+    void *data_ptr)
+{
+    wlmim_t *input_manager_ptr = BS_CONTAINER_OF(
+        listener_ptr, wlmim_t, new_virtual_pointer_listener);
+    struct wlr_virtual_pointer_v1_new_pointer_event *event_ptr = data_ptr;
+    struct wlr_input_device *wlr_input_device_ptr =
+        &event_ptr->new_pointer->pointer.base;
+
+    _wlmim_add_input_device(input_manager_ptr, wlr_input_device_ptr);
+
+    if (NULL != event_ptr->suggested_output &&
+        NULL != input_manager_ptr->cursor_ptr) {
+        wlr_cursor_map_input_to_output(
+            wlmim_cursor_wlr_cursor(input_manager_ptr->cursor_ptr),
+            wlr_input_device_ptr,
+            event_ptr->suggested_output);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/** Handler for the `destroy` signal of `wlr_backend`: Detaches from it. */
+void _wlmim_handle_backend_destroy(
+    struct wl_listener *listener_ptr,
+    __UNUSED__ void *data_ptr)
+{
+    wlmim_t *input_manager_ptr = BS_CONTAINER_OF(
+        listener_ptr, wlmim_t, backend_destroy_listener);
+    wlmtk_util_disconnect_listener(
+        &input_manager_ptr->backend_new_input_device_listener);
+    wlmtk_util_disconnect_listener(
+        &input_manager_ptr->backend_destroy_listener);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -602,8 +1116,31 @@ void _wlmim_device_configure_keyboard(
     if (device_ptr->wlr_input_device_ptr->type == WLR_INPUT_DEVICE_KEYBOARD) {
         wlmim_keyboard_configure(
             device_ptr->handle_ptr,
-            input_manager_ptr->xkb_keymap_ptr,
+            _wlmim_keymap_for_device(
+                input_manager_ptr, device_ptr->wlr_input_device_ptr),
             &input_manager_ptr->keyboard_options);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/**
+ * Configures devices of type pointer. Iterator for `bs_dllist_for_each`.
+ *
+ * @param dlnode_ptr
+ * @param ud_ptr              Points to a @ref wlmim_t.
+ */
+void _wlmim_device_configure_pointer(
+    bs_dllist_node_t *dlnode_ptr,
+    void *ud_ptr)
+{
+    struct wlmim_device *device_ptr = BS_CONTAINER_OF(
+        dlnode_ptr, struct wlmim_device, dlnode);
+    wlmim_t *input_manager_ptr = ud_ptr;
+
+    if (device_ptr->wlr_input_device_ptr->type == WLR_INPUT_DEVICE_POINTER) {
+        wlmim_pointer_configure(
+            device_ptr->handle_ptr,
+            &input_manager_ptr->pointer_options);
     }
 }
 
@@ -638,7 +1175,107 @@ bool _wlmim_process_keybinding(bs_dllist_node_t *dlnode_ptr, void *ud_ptr)
     if (keybinding_combo_ptr->ignore_case &&
         arg_ptr->keysym != xkb_keysym_to_lower(bound_ks) &&
         arg_ptr->keysym != xkb_keysym_to_upper(bound_ks)) return false;
-    return keybinding_ptr->callback(keybinding_combo_ptr);
+
+    // Set before the callback: It may unbind the key.
+    wlmim_t *im_ptr = arg_ptr->input_manager_ptr;
+    im_ptr->repeat_keybinding_ptr =
+        keybinding_combo_ptr->repeat ? keybinding_ptr : NULL;
+    im_ptr->repeat_keyboard_ptr =
+        keybinding_combo_ptr->repeat ? im_ptr->event_keyboard_ptr : NULL;
+    if (keybinding_ptr->callback(keybinding_combo_ptr)) return true;
+    wlmim_end_key_repeat(im_ptr, NULL);
+    return false;
+}
+
+/* ------------------------------------------------------------------------- */
+/** @return The time, as the keys' events count: Monotonic milliseconds. */
+uint32_t _wlmim_now_msec(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint32_t)(now.tv_sec * 1000 + now.tv_nsec / 1000000);
+}
+
+/* ------------------------------------------------------------------------- */
+/** Appends the keymaps of the 'Devices' array. An item in error is skipped. */
+void _wlmim_device_keymaps_load(
+    bs_dllist_t *list_ptr,
+    bspl_dict_t *config_dict_ptr)
+{
+    if (NULL == config_dict_ptr) return;
+    bspl_dict_t *keyboard_dict_ptr = bspl_dict_get_dict(
+        config_dict_ptr, "Keyboard");
+    if (NULL == keyboard_dict_ptr) return;
+    bspl_array_t *array_ptr = bspl_dict_get_array(keyboard_dict_ptr, "Devices");
+    if (NULL == array_ptr) return;
+
+    for (size_t i = 0; i < bspl_array_size(array_ptr); ++i) {
+        bspl_dict_t *dict_ptr = bspl_dict_from_object(
+            bspl_array_at(array_ptr, i));
+        if (NULL == dict_ptr) {
+            bs_log(BS_WARNING, "Keyboard.Devices[%zu]: Not a dict.", i);
+            continue;
+        }
+        struct wlmim_device_keymap *device_keymap_ptr = logged_calloc(
+            1, sizeof(*device_keymap_ptr));
+        if (NULL == device_keymap_ptr) return;
+        device_keymap_ptr->xkb_keymap_ptr = wlmim_keyboard_xkb_for_device(
+            config_dict_ptr, dict_ptr);
+        if (NULL == device_keymap_ptr->xkb_keymap_ptr) {
+            bs_log(BS_WARNING, "Keyboard.Devices[%zu]: No keymap for it, "
+                   "using the one of the other keyboards.", i);
+            free(device_keymap_ptr);
+            continue;
+        }
+        device_keymap_ptr->dict_ptr = bspl_dict_ref(dict_ptr);
+        bs_dllist_push_back(list_ptr, &device_keymap_ptr->dlnode);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/** Releases the keymaps of the 'Devices' array. */
+void _wlmim_device_keymaps_flush(bs_dllist_t *list_ptr)
+{
+    bs_dllist_node_t *dlnode_ptr;
+    while (NULL != (dlnode_ptr = bs_dllist_pop_front(list_ptr))) {
+        struct wlmim_device_keymap *device_keymap_ptr = BS_CONTAINER_OF(
+            dlnode_ptr, struct wlmim_device_keymap, dlnode);
+        bspl_dict_unref(device_keymap_ptr->dict_ptr);
+        xkb_keymap_unref(device_keymap_ptr->xkb_keymap_ptr);
+        free(device_keymap_ptr);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/** @return The keymap for the device: Its own, or the one of all others. */
+struct xkb_keymap *_wlmim_keymap_for_device(
+    wlmim_t *input_manager_ptr,
+    struct wlr_input_device *wlr_input_device_ptr)
+{
+    uint32_t vendor = 0, product = 0;
+    if (wlr_input_device_is_libinput(wlr_input_device_ptr)) {
+        struct libinput_device *libinput_device_ptr =
+            wlr_libinput_get_device_handle(wlr_input_device_ptr);
+        vendor = libinput_device_get_id_vendor(libinput_device_ptr);
+        product = libinput_device_get_id_product(libinput_device_ptr);
+    }
+
+    for (bs_dllist_node_t *dlnode_ptr =
+             input_manager_ptr->device_keymaps.head_ptr;
+         NULL != dlnode_ptr;
+         dlnode_ptr = dlnode_ptr->next_ptr) {
+        struct wlmim_device_keymap *device_keymap_ptr = BS_CONTAINER_OF(
+            dlnode_ptr, struct wlmim_device_keymap, dlnode);
+        if (wlmim_keyboard_device_matches(
+                device_keymap_ptr->dict_ptr,
+                vendor, product, wlr_input_device_ptr->name)) {
+            bs_log(BS_INFO, "Keyboard \"%s\" (%04"PRIx32":%04"PRIx32"): "
+                   "Keymap of its own, from Keyboard.Devices.",
+                   wlr_input_device_ptr->name, vendor, product);
+            return device_keymap_ptr->xkb_keymap_ptr;
+        }
+    }
+    return input_manager_ptr->xkb_keymap_ptr;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -657,18 +1294,32 @@ void _wlmim_unbind_node(
 static void _wlmim_test_bind(bs_test_t *test_ptr);
 
 /** Test cases for the input manager. */
+static void _wlmim_test_reconfigure(bs_test_t *test_ptr);
+
 static const bs_test_case_t   _wlmim_test_cases[] = {
     { true, "bind", _wlmim_test_bind },
+    { true, "reconfigure", _wlmim_test_reconfigure },
     BS_TEST_CASE_SENTINEL()
 };
 
 const bs_test_set_t wlmim_test_set = BS_TEST_SET(
     true, "manager", _wlmim_test_cases);
 
+/** Test helper: What @ref _wlmim_test_binding_callback returns. */
+static bool _wlmim_test_used = true;
+
 /** Test helper: Callback for a keybinding. */
 bool _wlmim_test_binding_callback(
     __UNUSED__ const struct wlmim_keybinding_combo *keybinding_combo_ptr) {
-    return true;
+    return _wlmim_test_used;
+}
+
+/** Test helper: A grab that consumes the press if `*ud_ptr` says so. */
+static bool _wlmim_test_grab_callback(
+    __UNUSED__ xkb_keysym_t keysym,
+    __UNUSED__ uint32_t modifiers,
+    void *ud_ptr) {
+    return *(bool*)ud_ptr;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -721,8 +1372,89 @@ void _wlmim_test_bind(bs_test_t *test_ptr)
         test_ptr,
         wlmim_process_key(&im, XKB_KEY_B, 0));
 
+    // A grab takes the presses; one it declines goes to the bindings.
+    bool consume = true;
+    wlmim_set_key_grab(&im, _wlmim_test_grab_callback, &consume);
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmim_process_key(&im, XKB_KEY_z, 0));
+    consume = false;
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmim_process_key(&im, XKB_KEY_z, 0));
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmim_process_key(&im, XKB_KEY_b, 0));
+    wlmim_set_key_grab(&im, NULL, NULL);
+
+    // Repeats only where configured, until the end or until unbound.
+    // Only the keyboard whose key it is repeats it.
+    struct wlr_keyboard *kbd1_ptr = (struct wlr_keyboard*)&binding_a;
+    struct wlr_keyboard *kbd2_ptr = (struct wlr_keyboard*)&binding_b;
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmim_key_repeats(&im));
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmim_repeat_key(&im, NULL));
+    binding_b.repeat = true;
+    wlmim_set_event_keyboard(&im, kbd1_ptr, 1);
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmim_process_key(&im, XKB_KEY_b, 0));
+    wlmim_set_event_keyboard(&im, NULL, 0);
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmim_key_repeats(&im));
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmim_repeat_key(&im, kbd2_ptr));
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmim_repeat_key(&im, kbd1_ptr));
+    wlmim_end_key_repeat(&im, kbd2_ptr);
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmim_repeat_key(&im, kbd1_ptr));
+    wlmim_end_key_repeat(&im, kbd1_ptr);
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmim_repeat_key(&im, kbd1_ptr));
+    wlmim_set_event_keyboard(&im, kbd1_ptr, 1);
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmim_process_key(&im, XKB_KEY_b, 0));
+    wlmim_set_event_keyboard(&im, NULL, 0);
+    // When the binding is not used any more, the repeat ends.
+    _wlmim_test_used = false;
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmim_repeat_key(&im, kbd1_ptr));
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmim_key_repeats(&im));
+    _wlmim_test_used = true;
+    wlmim_set_event_keyboard(&im, kbd1_ptr, 1);
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmim_process_key(&im, XKB_KEY_b, 0));
+    wlmim_set_event_keyboard(&im, NULL, 0);
+
     wlmim_unbind_key(&im, kb2_ptr);
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmim_repeat_key(&im, kbd1_ptr));
     wlmim_unbind_key(&im, kb1_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+/** Tests re-reading the configuration. */
+void _wlmim_test_reconfigure(bs_test_t *test_ptr)
+{
+    wlmim_t *im_ptr = wlmim_input_manager_create(
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, im_ptr);
+
+    bspl_dict_t *d = bspl_dict_from_object(
+        bspl_create_object_from_plist_string(
+            "{"
+            "Keyboard = { Repeat = { Delay = 250; Rate = 40; };"
+            "  XkbRMLVO = { Rules = evdev; Model = pc105; Layout = us;"
+            "    Variant = \"\"; Options = \"\"; }; };"
+            "Mouse = { AccelSpeed = 0.5; };"
+            "Cursor = { MoveWindowModifier = Logo; };"
+            "}"));
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, d);
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmim_input_manager_reconfigure(im_ptr, d));
+    BS_TEST_VERIFY_EQ(test_ptr, 250, im_ptr->keyboard_options.repeat.delay);
+    BS_TEST_VERIFY_EQ(test_ptr, 40, im_ptr->keyboard_options.repeat.rate);
+    BS_TEST_VERIFY_TRUE(test_ptr, im_ptr->pointer_options.mouse.present);
+    BS_TEST_VERIFY_TRUE(
+        test_ptr, 0.5 == im_ptr->pointer_options.mouse.accel_speed);
+    BS_TEST_VERIFY_EQ(
+        test_ptr, WLR_MODIFIER_LOGO,
+        wlmim_cursor_options(im_ptr)->move_window_modifier);
+    BS_TEST_VERIFY_NEQ(test_ptr, NULL, im_ptr->xkb_keymap_ptr);
+    bspl_dict_unref(d);
+
+    // An invalid configuration keeps the current one.
+    d = bspl_dict_from_object(
+        bspl_create_object_from_plist_string(
+            "{ Keyboard = { Repeat = { Delay = Slow; }; }; }"));
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, d);
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmim_input_manager_reconfigure(im_ptr, d));
+    BS_TEST_VERIFY_EQ(test_ptr, 250, im_ptr->keyboard_options.repeat.delay);
+    bspl_dict_unref(d);
+
+    wlmim_input_manager_destroy(im_ptr);
 }
 
 /* == End of manager.c ===================================================== */

@@ -53,6 +53,8 @@ struct wlm_workspace_manager {
     bs_dllist_t               clients;
     /** Workspaces, through @ref _wlm_wsmgr_workspace::dlnode. */
     bs_dllist_t               workspaces;
+    /** Counter for @ref _wlm_wsmgr_workspace::id_ptr. */
+    size_t                    last_id;
     /** Tracks all outputs, so they can be reported to clients. */
     wlmtk_output_tracker_t    *output_tracker_ptr;
 
@@ -62,6 +64,13 @@ struct wlm_workspace_manager {
     struct wlr_output_layout  *wlr_output_layout_ptr;
     /** The desktop, for adding/removing workspaces. */
     wlmtk_desktop_t           *desktop_ptr;
+
+    /** Listener for @ref wlmtk_desktop_events_t::workspace_changed. */
+    struct wl_listener        workspace_changed_listener;
+    /** The event loop, for @ref wlm_workspace_manager::idle_event_ptr. */
+    struct wl_event_loop      *wl_event_loop_ptr;
+    /** Pending @ref _wlm_workspace_manager_handle_idle, or NULL. */
+    struct wl_event_source    *idle_event_ptr;
 };
 
 /** Workspace managed by the workspace manager. */
@@ -70,7 +79,7 @@ struct _wlm_wsmgr_workspace {
     bs_dllist_node_t          dlnode;
     /** The actual @ref wlmtk_workspace_t connected here. */
     wlmtk_workspace_t         *wlmtk_workspace_ptr;
-    /** ID of the workspace. We use 'workspaceNN' for NN in [1, 99]. */
+    /** ID of the workspace: 'workspaceNN', never used twice in a session. */
     char                      *id_ptr;
     /**
      * List of workspace handles across the connected clients. Linked through
@@ -119,6 +128,9 @@ struct _wlm_wsmgr_workspace_handle {
     struct _wlm_wsmgr_client  *client_ptr;
     /** The @ref _wlm_wsmgr_workspace this handle relates to. NULL if none. */
     struct _wlm_wsmgr_workspace *workspace_ptr;
+
+    /** Whether the client's next commit activates the workspace. */
+    bool                      activate;
 };
 
 /** Holds the configuration from the state dict. */
@@ -145,6 +157,11 @@ static void _wlm_workspace_manager_output_destroy(
     struct wlr_output *wlr_output_ptr,
     void *ud_ptr,
     void *output_ptr);
+
+static void _wlm_workspace_manager_handle_workspace_changed(
+    struct wl_listener *listener_ptr,
+    void *data_ptr);
+static void _wlm_workspace_manager_handle_idle(void *data_ptr);
 
 static struct _wlm_wsmgr_workspace *_wlm_wsmgr_workspace_create(
     struct wlr_output_layout *wlr_output_layout_ptr,
@@ -312,6 +329,12 @@ struct wlm_workspace_manager *wlm_workspace_manager_create(
         return NULL;
     }
 
+    workspace_manager_ptr->wl_event_loop_ptr = wl_display_get_event_loop(
+        wl_display_ptr);
+    wlmtk_util_connect_listener_signal(
+        &wlmtk_desktop_events(desktop_ptr)->workspace_changed,
+        &workspace_manager_ptr->workspace_changed_listener,
+        _wlm_workspace_manager_handle_workspace_changed);
     return workspace_manager_ptr;
 }
 
@@ -319,6 +342,13 @@ struct wlm_workspace_manager *wlm_workspace_manager_create(
 void wlm_workspace_manager_destroy(
     struct wlm_workspace_manager *workspace_manager_ptr)
 {
+    wlmtk_util_disconnect_listener(
+        &workspace_manager_ptr->workspace_changed_listener);
+    if (NULL != workspace_manager_ptr->idle_event_ptr) {
+        wl_event_source_remove(workspace_manager_ptr->idle_event_ptr);
+        workspace_manager_ptr->idle_event_ptr = NULL;
+    }
+
     bs_dllist_for_each(
         &workspace_manager_ptr->workspaces,
         _wlm_wsmgr_workspace_destroy_from_dlnode,
@@ -385,17 +415,26 @@ bool wlm_workspace_manager_add_workspace(
     struct wlm_workspace_manager *workspace_manager_ptr,
     const char *name_ptr)
 {
+    return NULL != wlm_workspace_manager_create_workspace(
+        workspace_manager_ptr, name_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+wlmtk_workspace_t *wlm_workspace_manager_create_workspace(
+    struct wlm_workspace_manager *workspace_manager_ptr,
+    const char *name_ptr)
+{
     if (_wlm_wsmgr_max_workspaces <=
         bs_dllist_size(&workspace_manager_ptr->workspaces)) {
         bs_log(BS_WARNING, "Already 99 workspaces registered.");
-        return false;
+        return NULL;
     }
 
     struct _wlm_wsmgr_workspace *workspace_ptr = _wlm_wsmgr_workspace_create(
         workspace_manager_ptr->wlr_output_layout_ptr,
         name_ptr,
-        bs_dllist_size(&workspace_manager_ptr->workspaces) + 1);
-    if (NULL == workspace_ptr) return false;
+        ++workspace_manager_ptr->last_id);
+    if (NULL == workspace_ptr) return NULL;
 
     wlmtk_desktop_add_workspace(
         workspace_manager_ptr->desktop_ptr,
@@ -419,31 +458,40 @@ bool wlm_workspace_manager_add_workspace(
         &workspace_manager_ptr->clients,
         _wlm_wsmgr_client_dlnode_done,
         NULL);
-    return true;
+    return workspace_ptr->wlmtk_workspace_ptr;
+}
+
+/* ------------------------------------------------------------------------- */
+void wlm_workspace_manager_remove_workspace(
+    struct wlm_workspace_manager *workspace_manager_ptr,
+    wlmtk_workspace_t *wlmtk_workspace_ptr)
+{
+    for (bs_dllist_node_t *dlnode_ptr =
+             workspace_manager_ptr->workspaces.head_ptr;
+         NULL != dlnode_ptr;
+         dlnode_ptr = dlnode_ptr->next_ptr) {
+        struct _wlm_wsmgr_workspace *workspace_ptr = BS_CONTAINER_OF(
+            dlnode_ptr, struct _wlm_wsmgr_workspace, dlnode);
+        if (workspace_ptr->wlmtk_workspace_ptr != wlmtk_workspace_ptr) continue;
+
+        bs_dllist_remove(&workspace_manager_ptr->workspaces, dlnode_ptr);
+        _wlm_wsmgr_workspace_destroy(workspace_ptr);
+        bs_dllist_for_each(
+            &workspace_manager_ptr->clients,
+            _wlm_wsmgr_client_dlnode_done,
+            NULL);
+        return;
+    }
 }
 
 /* ------------------------------------------------------------------------- */
 bool wlm_workspace_manager_destroy_last_workspace(
     struct wlm_workspace_manager *workspace_manager_ptr)
 {
-    struct _wlm_wsmgr_workspace *workspace_ptr = BS_CONTAINER_OF(
-        workspace_manager_ptr->workspaces.tail_ptr,
-        struct _wlm_wsmgr_workspace,
-        dlnode);
-    wlmtk_workspace_t *curr_ws_ptr = wlmtk_desktop_get_current_workspace(
+    wlmtk_workspace_t *ws_ptr = wlmtk_desktop_vacate_last_workspace(
         workspace_manager_ptr->desktop_ptr);
-    if (NULL == workspace_ptr ||
-        workspace_ptr->wlmtk_workspace_ptr == curr_ws_ptr) return false;
-
-    bs_dllist_node_t *dlnode_ptr = bs_dllist_pop_back(
-        &workspace_manager_ptr->workspaces);
-    BS_ASSERT(dlnode_ptr == &workspace_ptr->dlnode);
-    _wlm_wsmgr_workspace_destroy(workspace_ptr);
-
-    bs_dllist_for_each(
-        &workspace_manager_ptr->clients,
-        _wlm_wsmgr_client_dlnode_done,
-        NULL);
+    if (NULL == ws_ptr) return false;
+    wlm_workspace_manager_remove_workspace(workspace_manager_ptr, ws_ptr);
     return true;
 }
 
@@ -550,6 +598,49 @@ void _wlm_workspace_manager_output_destroy(
         &workspace_manager_ptr->clients,
         _wlm_wsmgr_client_dlnode_output_leave,
         wlr_output_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+/** A workspace was added, removed, renamed, moved or is the one shown. */
+void _wlm_workspace_manager_handle_workspace_changed(
+    struct wl_listener *listener_ptr,
+    __UNUSED__ void *data_ptr)
+{
+    struct wlm_workspace_manager *workspace_manager_ptr = BS_CONTAINER_OF(
+        listener_ptr, struct wlm_workspace_manager, workspace_changed_listener);
+    if (NULL != workspace_manager_ptr->idle_event_ptr ||
+        bs_dllist_empty(&workspace_manager_ptr->clients)) return;
+    workspace_manager_ptr->idle_event_ptr = wl_event_loop_add_idle(
+        workspace_manager_ptr->wl_event_loop_ptr,
+        _wlm_workspace_manager_handle_idle,
+        workspace_manager_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+/** Sends the state of all workspaces to all clients. */
+void _wlm_workspace_manager_handle_idle(void *data_ptr)
+{
+    struct wlm_workspace_manager *workspace_manager_ptr = data_ptr;
+    workspace_manager_ptr->idle_event_ptr = NULL;
+
+    for (bs_dllist_node_t *node_ptr = workspace_manager_ptr->clients.head_ptr;
+         NULL != node_ptr;
+         node_ptr = node_ptr->next_ptr) {
+        struct _wlm_wsmgr_client *client_ptr =
+            _wlm_wsmgr_client_from_dlnode(node_ptr);
+        if (client_ptr->finished) continue;
+        for (bs_dllist_node_t *handle_node_ptr =
+                 client_ptr->workspace_handles.head_ptr;
+             NULL != handle_node_ptr;
+             handle_node_ptr = handle_node_ptr->next_ptr) {
+            _wlm_wsmgr_workspace_handle_send_state(
+                BS_CONTAINER_OF(
+                    handle_node_ptr,
+                    struct _wlm_wsmgr_workspace_handle,
+                    client_dlnode));
+        }
+        _wlm_wsmgr_client_dlnode_done(node_ptr, NULL);
+    }
 }
 
 /* == Methods on struct _wlm_wsmgr_workpace ================================ */
@@ -858,11 +949,29 @@ void _wlm_wsmgr_client_dlnode_done(
 /* ------------------------------------------------------------------------- */
 /** The client commits: All updates shall be applied now. */
 void _wlm_wsmgr_client_manager_handle_commit(
-    struct wl_client *wl_client_ptr,
-    __UNUSED__ struct wl_resource *wl_resource_ptr)
+    __UNUSED__ struct wl_client *wl_client_ptr,
+    struct wl_resource *wl_resource_ptr)
 {
-    // TODO(kaeser@gubbe.ch): Implement.
-    bs_log(BS_INFO, "Client %p requests commit.", wl_client_ptr);
+    struct _wlm_wsmgr_client *client_ptr =
+        wl_resource_get_user_data(wl_resource_ptr);
+    if (NULL == client_ptr) return;
+    // The lock screen stays where it is: A client cannot switch behind it.
+    bool locked = wlmtk_desktop_locked(
+        client_ptr->workspace_manager_ptr->desktop_ptr);
+
+    for (bs_dllist_node_t *dlnode_ptr = client_ptr->workspace_handles.head_ptr;
+         NULL != dlnode_ptr;
+         dlnode_ptr = dlnode_ptr->next_ptr) {
+        struct _wlm_wsmgr_workspace_handle *workspace_handle_ptr =
+            BS_CONTAINER_OF(
+                dlnode_ptr, struct _wlm_wsmgr_workspace_handle, client_dlnode);
+        if (!workspace_handle_ptr->activate) continue;
+        workspace_handle_ptr->activate = false;
+        if (locked) continue;
+        wlmtk_desktop_switch_to_workspace(
+            client_ptr->workspace_manager_ptr->desktop_ptr,
+            workspace_handle_ptr->workspace_ptr->wlmtk_workspace_ptr);
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -957,11 +1066,17 @@ struct _wlm_wsmgr_workspace_handle *_wlm_wsmgr_workspace_handle_create(
             client_ptr->manager_wl_resource_ptr,
             workspace_handle_ptr->wl_resource_ptr);
 
-        // Supported: Currently nothing.
-        // TODO(kaeser@gubbe.ch): Add wiring and support for
-        // EXT_WORKSPACE_HANDLE_V1_WORKSPACE_CAPABILITIES_ACTIVATE.
+        ext_workspace_handle_v1_send_id(
+            workspace_handle_ptr->wl_resource_ptr,
+            workspace_ptr->id_ptr);
         ext_workspace_handle_v1_send_capabilities(
-            workspace_handle_ptr->wl_resource_ptr, 0);
+            workspace_handle_ptr->wl_resource_ptr,
+            EXT_WORKSPACE_HANDLE_V1_WORKSPACE_CAPABILITIES_ACTIVATE);
+        if (NULL != client_ptr->workspace_group_wl_resource_ptr) {
+            ext_workspace_group_handle_v1_send_workspace_enter(
+                client_ptr->workspace_group_wl_resource_ptr,
+                workspace_handle_ptr->wl_resource_ptr);
+        }
     }
 
     // Link it up with both the client and the workspace.
@@ -1067,9 +1182,6 @@ void _wlm_wsmgr_workspace_handle_send_state(
         workspace_handle_ptr->workspace_ptr->wlmtk_workspace_ptr,
         &name_ptr, &index);
 
-    ext_workspace_handle_v1_send_id(
-        workspace_handle_ptr->wl_resource_ptr,
-        workspace_handle_ptr->workspace_ptr->id_ptr);
     ext_workspace_handle_v1_send_name(
         workspace_handle_ptr->wl_resource_ptr,
         name_ptr != NULL ? name_ptr : "");
@@ -1085,7 +1197,7 @@ void _wlm_wsmgr_workspace_handle_send_state(
         &coordinates_array);
 
     uint32_t state = 0;
-    if (wlmtk_workspace_enabled(
+    if (wlmtk_workspace_shown(
             workspace_handle_ptr->workspace_ptr->wlmtk_workspace_ptr)) {
         state = EXT_WORKSPACE_HANDLE_V1_STATE_ACTIVE;
     }
@@ -1106,14 +1218,14 @@ void _wlm_wsmgr_workspace_handle_handle_destroy(
 }
 
 /* ------------------------------------------------------------------------- */
-/** The client requests to activate the workspace. Support pending. */
+/** The client requests to activate the workspace: Once it commits. */
 void _wlm_wsmgr_workspace_handle_handle_activate(
-    struct wl_client *wl_client_ptr,
+    __UNUSED__ struct wl_client *wl_client_ptr,
     struct wl_resource *wl_resource_ptr)
 {
-    // TODO(kaeser@gubbe.ch): Implement.
-    bs_log(BS_WARNING, "Client %p requests to activate workspace handle %p",
-           wl_client_ptr, wl_resource_get_user_data(wl_resource_ptr));
+    struct _wlm_wsmgr_workspace_handle *workspace_handle_ptr =
+        wl_resource_get_user_data(wl_resource_ptr);
+    if (NULL != workspace_handle_ptr) workspace_handle_ptr->activate = true;
 }
 
 /* ------------------------------------------------------------------------- */

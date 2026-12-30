@@ -72,6 +72,9 @@ static bool _wlmtk_container_element_keyboard_sym(
 static void _wlmtk_container_element_layout(
     wlmtk_element_t *element_ptr);
 
+static void _wlmtk_container_element_apply_clip(
+    wlmtk_element_t *element_ptr);
+
 static void _wlmtk_container_handle_wlr_scene_tree_node_destroy(
     struct wl_listener *listener_ptr,
     __UNUSED__ void *data_ptr);
@@ -91,6 +94,7 @@ static const wlmtk_element_vmt_t container_element_vmt = {
     .keyboard_event = _wlmtk_container_element_keyboard_event,
     .keyboard_sym = _wlmtk_container_element_keyboard_sym,
     .layout = _wlmtk_container_element_layout,
+    .apply_clip = _wlmtk_container_element_apply_clip,
 };
 
 /* == Exported methods ===================================================== */
@@ -270,6 +274,31 @@ void wlmtk_container_raise_element_to_top(
 
     if (NULL != element_ptr->wlr_scene_node_ptr) {
         wlr_scene_node_raise_to_top(element_ptr->wlr_scene_node_ptr);
+    }
+
+    wlmtk_container_invalidate_layout(container_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+void wlmtk_container_lower_element_to_bottom(
+    wlmtk_container_t *container_ptr,
+    wlmtk_element_t *element_ptr)
+{
+    BS_ASSERT(element_ptr->parent_container_ptr == container_ptr);
+
+    // Already at the bottom? Nothing to do.
+    if (wlmtk_dlnode_from_element(element_ptr) ==
+        container_ptr->elements.tail_ptr) return;
+
+    bs_dllist_remove(
+        &container_ptr->elements,
+        wlmtk_dlnode_from_element(element_ptr));
+    bs_dllist_push_back(
+        &container_ptr->elements,
+        wlmtk_dlnode_from_element(element_ptr));
+
+    if (NULL != element_ptr->wlr_scene_node_ptr) {
+        wlr_scene_node_lower_to_bottom(element_ptr->wlr_scene_node_ptr);
     }
 
     wlmtk_container_invalidate_layout(container_ptr);
@@ -781,6 +810,19 @@ void _wlmtk_container_element_layout(wlmtk_element_t *element_ptr)
 }
 
 /* ------------------------------------------------------------------------- */
+/** Implements @ref wlmtk_element_vmt_t::apply_clip. Clips each element. */
+void _wlmtk_container_element_apply_clip(wlmtk_element_t *element_ptr)
+{
+    wlmtk_container_t *container_ptr = BS_CONTAINER_OF(
+        element_ptr, wlmtk_container_t, super_element);
+    for (bs_dllist_node_t *dlnode_ptr = container_ptr->elements.head_ptr;
+         dlnode_ptr != NULL;
+         dlnode_ptr = dlnode_ptr->next_ptr) {
+        wlmtk_element_update_clip(wlmtk_element_from_dlnode(dlnode_ptr));
+    }
+}
+
+/* ------------------------------------------------------------------------- */
 /**
  * Handles the 'destroy' callback of wlr_scene_tree_ptr->node.
  *
@@ -886,6 +928,7 @@ static void test_add_remove(bs_test_t *test_ptr);
 static void test_add_remove_with_scene_graph(bs_test_t *test_ptr);
 static void test_add_with_raise(bs_test_t *test_ptr);
 static void test_pointer_button(bs_test_t *test_ptr);
+static void test_pointer_hide_and_show(bs_test_t *test_ptr);
 static void test_pointer_grab(bs_test_t *test_ptr);
 static void test_pointer_grab_events(bs_test_t *test_ptr);
 static void test_keyboard_event(bs_test_t *test_ptr);
@@ -903,6 +946,7 @@ static const bs_test_case_t _wlmtk_container_test_cases[] = {
     { 1, "add_remove_with_scene_graph", test_add_remove_with_scene_graph },
     { 1, "add_with_raise", test_add_with_raise },
     { 1, "pointer_button", test_pointer_button },
+    { 1, "pointer_hide_and_show", test_pointer_hide_and_show },
     { 1, "pointer_grab", test_pointer_grab },
     { 1, "pointer_grab_events", test_pointer_grab_events },
     { 1, "keyboard_event", test_keyboard_event },
@@ -1274,6 +1318,64 @@ void test_pointer_button(bs_test_t *test_ptr)
     wlmtk_element_destroy(&elem2_ptr->element);
     wlmtk_element_destroy(&elem1_ptr->element);
     wlmtk_container_fini(&container);
+}
+
+/* ------------------------------------------------------------------------- */
+/** Tests that an element hidden under the pointer gets events when back. */
+void test_pointer_hide_and_show(bs_test_t *test_ptr)
+{
+    wlmtk_container_t parent, container;
+    BS_TEST_VERIFY_TRUE_OR_RETURN(test_ptr, wlmtk_container_init(&parent));
+    BS_TEST_VERIFY_TRUE_OR_RETURN(test_ptr, wlmtk_container_init(&container));
+    wlmtk_element_set_visible(&parent.super_element, true);
+    wlmtk_element_set_visible(&container.super_element, true);
+    wlmtk_container_add_element(&parent, &container.super_element);
+
+    wlmtk_fake_element_t *fe_ptr = wlmtk_fake_element_create();
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, fe_ptr);
+    wlmtk_element_set_visible(&fe_ptr->element, true);
+    wlmtk_container_add_element(&container, &fe_ptr->element);
+
+    wlmtk_util_test_listener_t leave = {};
+    wlmtk_util_connect_test_listener(
+        &fe_ptr->element.events.pointer_leave, &leave);
+
+    wlmtk_pointer_motion_event_t e = { .x = 0, .y = 0 };
+    wlmtk_button_event_t button = {
+        .button = BTN_LEFT, .type = WLMTK_BUTTON_DOWN
+    };
+    wlmtk_element_t *hidden_ptrs[] = {
+        &container.super_element, &fe_ptr->element };
+    for (size_t i = 0; i < sizeof(hidden_ptrs) / sizeof(*hidden_ptrs); ++i) {
+        BS_TEST_VERIFY_TRUE(
+            test_ptr, wlmtk_element_pointer_motion(&parent.super_element, &e));
+
+        wlmtk_util_clear_test_listener(&leave);
+        wlmtk_element_set_visible(hidden_ptrs[i], false);
+        BS_TEST_VERIFY_FALSE(
+            test_ptr, wlmtk_element_pointer_motion(&parent.super_element, &e));
+        BS_TEST_VERIFY_EQ(test_ptr, 1, leave.calls);
+        BS_TEST_VERIFY_FALSE(test_ptr, fe_ptr->element.pointer_inside);
+        BS_TEST_VERIFY_FALSE(
+            test_ptr,
+            wlmtk_element_pointer_button(&parent.super_element, &button));
+
+        wlmtk_element_set_visible(hidden_ptrs[i], true);
+        BS_TEST_VERIFY_TRUE(
+            test_ptr, wlmtk_element_pointer_motion(&parent.super_element, &e));
+        fe_ptr->pointer_button_called = false;
+        BS_TEST_VERIFY_TRUE(
+            test_ptr,
+            wlmtk_element_pointer_button(&parent.super_element, &button));
+        BS_TEST_VERIFY_TRUE(test_ptr, fe_ptr->pointer_button_called);
+    }
+
+    wlmtk_util_disconnect_test_listener(&leave);
+    wlmtk_container_remove_element(&container, &fe_ptr->element);
+    wlmtk_element_destroy(&fe_ptr->element);
+    wlmtk_container_remove_element(&parent, &container.super_element);
+    wlmtk_container_fini(&container);
+    wlmtk_container_fini(&parent);
 }
 
 /* ------------------------------------------------------------------------- */

@@ -24,10 +24,12 @@
 #include <libbase/libbase.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wayland-server-core.h>
 
 #include "action.h"
 #include "action_item.h"
+#include "i18n.h"
 #include "server.h"
 
 /* == Declarations ========================================================= */
@@ -58,6 +60,8 @@ struct _wlmaker_tl_menu_t {
     wlmaker_action_item_t     *unmaximize_ai_ptr;
     /** Action item for 'Fullscreen'. */
     wlmaker_action_item_t     *fullscreen_ai_ptr;
+    /** Action item for 'Miniaturize'. */
+    wlmaker_action_item_t     *minimize_ai_ptr;
     /** Action item for 'Shade'. */
     wlmaker_action_item_t     *shade_ai_ptr;
     /** Action item for 'Unshade'. */
@@ -88,6 +92,17 @@ typedef struct {
 
 } wlmaker_tl_menu_ws_item_t;
 
+/** Walks the submenu items alongside the desktop's workspaces. */
+typedef struct {
+    /** The item to compare with the next workspace. */
+    bs_dllist_node_t          *dlnode_ptr;
+    /** Whether each item so far is for its workspace, with its name. */
+    bool                      match;
+} wlmaker_tl_menu_ws_match_t;
+
+static void _wlmaker_tl_menu_workspace_iterator_match_item(
+    bs_dllist_node_t *dlnode_ptr,
+    void *ud_ptr);
 static void _wlmaker_tl_menu_workspace_iterator_create_item(
     bs_dllist_node_t *dlnode_ptr,
     void *ud_ptr);
@@ -114,45 +129,51 @@ static void _item_handle_destroy(
 /** Menu items for the XDG toplevel's window menu. */
 static const wlmaker_action_item_desc_t _tl_menu_items[] = {
     {
-        "Maximize",
+        N_("Maximize"),
         WLMAKER_ACTION_WINDOW_MAXIMIZE,
         NULL,
         offsetof(wlmaker_tl_menu_t, maximize_ai_ptr)
     },
     {
-        "Unmaximize",
+        N_("Unmaximize"),
         WLMAKER_ACTION_WINDOW_UNMAXIMIZE,
         NULL,
         offsetof(wlmaker_tl_menu_t, unmaximize_ai_ptr)
     },
     {
-        "Fullscreen",
+        N_("Fullscreen"),
         WLMAKER_ACTION_WINDOW_TOGGLE_FULLSCREEN,
         NULL,
         offsetof(wlmaker_tl_menu_t, fullscreen_ai_ptr)
     },
     {
-        "Shade",
+        N_("Miniaturize"),
+        WLMAKER_ACTION_WINDOW_MINIMIZE,
+        NULL,
+        offsetof(wlmaker_tl_menu_t, minimize_ai_ptr)
+    },
+    {
+        N_("Shade"),
         WLMAKER_ACTION_WINDOW_SHADE,
         NULL,
         offsetof(wlmaker_tl_menu_t, shade_ai_ptr)
 
     },
     {
-        "Unshade",
+        N_("Unshade"),
         WLMAKER_ACTION_WINDOW_UNSHADE,
         NULL,
         offsetof(wlmaker_tl_menu_t, unshade_ai_ptr)
 
     },
     {
-        "Move to workspace ...",
+        N_("Move to workspace ..."),
         WLMAKER_ACTION_NONE,
         NULL,
         offsetof(wlmaker_tl_menu_t, move_to_ws_ai_ptr)
     },
     {
-        "Close",
+        N_("Close"),
         WLMAKER_ACTION_WINDOW_CLOSE,
         NULL,
         offsetof(wlmaker_tl_menu_t, close_ai_ptr)
@@ -179,8 +200,11 @@ wlmaker_tl_menu_t *wlmaker_tl_menu_create(
          NULL != desc_ptr->text_ptr;
          ++desc_ptr) {
 
+        // The texts are marked N_() above: Translated here.
+        wlmaker_action_item_desc_t desc = *desc_ptr;
+        desc.text_ptr = wlmaker_i18n(desc_ptr->text_ptr);
         wlmaker_action_item_t *ai_ptr = wlmaker_action_item_create_from_desc(
-            desc_ptr,
+            &desc,
             tl_menu_ptr,
             wlmtk_menu_style_to_ref(server_ptr->style_ptr->menu_style_ptr),
             server_ptr);
@@ -258,6 +282,9 @@ void _wlmaker_tl_menu_handle_window_state_changed(
     wlmtk_menu_item_set_enabled(
         wlmaker_action_item_menu_item(tl_menu_ptr->fullscreen_ai_ptr),
         !wlmtk_window_is_fullscreen(window_ptr));
+    wlmtk_menu_item_set_enabled(
+        wlmaker_action_item_menu_item(tl_menu_ptr->minimize_ai_ptr),
+        !wlmtk_window_is_minimized(window_ptr));
 
     wlmtk_menu_item_set_enabled(
         wlmaker_action_item_menu_item(tl_menu_ptr->maximize_ai_ptr),
@@ -283,16 +310,31 @@ void _wlmaker_tl_menu_handle_workspace_changed(
     wlmaker_tl_menu_t *tl_menu_ptr = BS_CONTAINER_OF(
         listener_ptr, wlmaker_tl_menu_t, workspace_changed_listener);
 
-    // Flush, then rebuild the workspaces submenu.
-    while (0 < wlmtk_menu_items_size(tl_menu_ptr->workspaces_submenu_ptr)) {
-        wlmtk_menu_remove_item(
-            tl_menu_ptr->workspaces_submenu_ptr,
-            wlmtk_menu_item_at(tl_menu_ptr->workspaces_submenu_ptr, 0));
-    }
+    // Every window has this menu, and each change to its scene nodes updates
+    // the whole scene: Switching workspaces keeps the list, and the items.
+    wlmaker_tl_menu_ws_match_t match = {
+        .dlnode_ptr = tl_menu_ptr->submenu_items.head_ptr, .match = true };
     wlmtk_desktop_for_each_workspace(
         tl_menu_ptr->server_ptr->desktop_ptr,
-        _wlmaker_tl_menu_workspace_iterator_create_item,
-        tl_menu_ptr);
+        _wlmaker_tl_menu_workspace_iterator_match_item,
+        &match);
+    if (!match.match || NULL != match.dlnode_ptr) {
+        // Destroy, then rebuild the workspaces submenu.
+        bs_dllist_node_t *dlnode_ptr;
+        while (NULL != (dlnode_ptr = bs_dllist_pop_front(
+                            &tl_menu_ptr->submenu_items))) {
+            wlmtk_menu_item_t *menu_item_ptr = BS_CONTAINER_OF(
+                dlnode_ptr, wlmaker_tl_menu_ws_item_t, dlnode)->menu_item_ptr;
+            wlmtk_menu_remove_item(
+                tl_menu_ptr->workspaces_submenu_ptr, menu_item_ptr);
+            // Its destroy handler frees the holder.
+            wlmtk_menu_item_destroy(menu_item_ptr);
+        }
+        wlmtk_desktop_for_each_workspace(
+            tl_menu_ptr->server_ptr->desktop_ptr,
+            _wlmaker_tl_menu_workspace_iterator_create_item,
+            tl_menu_ptr);
+    }
 
     // Disable the currently-active workspace.
     bs_dllist_for_each(
@@ -310,6 +352,33 @@ void _destroy(wlmaker_tl_menu_ws_item_t *ws_item_ptr)
         ws_item_ptr->menu_item_ptr = NULL;
     }
     free(ws_item_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+/** Compares the next item with the workspace. */
+void _wlmaker_tl_menu_workspace_iterator_match_item(
+    bs_dllist_node_t *dlnode_ptr,
+    void *ud_ptr)
+{
+    wlmaker_tl_menu_ws_match_t *match_ptr = ud_ptr;
+    if (NULL == match_ptr->dlnode_ptr) {
+        match_ptr->match = false;
+        return;
+    }
+    wlmaker_tl_menu_ws_item_t *ws_item_ptr = BS_CONTAINER_OF(
+        match_ptr->dlnode_ptr, wlmaker_tl_menu_ws_item_t, dlnode);
+    match_ptr->dlnode_ptr = match_ptr->dlnode_ptr->next_ptr;
+
+    wlmtk_workspace_t *workspace_ptr = wlmtk_workspace_from_dlnode(dlnode_ptr);
+    const char *name_ptr;
+    int index;
+    wlmtk_workspace_get_details(workspace_ptr, &name_ptr, &index);
+    const char *text_ptr = wlmtk_menu_item_get_text(ws_item_ptr->menu_item_ptr);
+    if (ws_item_ptr->workspace_ptr != workspace_ptr ||
+        NULL == text_ptr ||
+        0 != strcmp(text_ptr, name_ptr)) {
+        match_ptr->match = false;
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -380,12 +449,9 @@ void _item_handle_triggered(
     wlmaker_tl_menu_ws_item_t *ws_item_ptr = BS_CONTAINER_OF(
         listener_ptr, wlmaker_tl_menu_ws_item_t, triggered_listener);
 
-    wlmtk_workspace_unmap_window(
-        wlmtk_window_get_workspace(ws_item_ptr->window_ptr),
-        ws_item_ptr->window_ptr);
-    wlmtk_workspace_map_window(
-        ws_item_ptr->workspace_ptr,
-        ws_item_ptr->window_ptr);
+    wlmtk_workspace_send_window(
+        ws_item_ptr->window_ptr,
+        ws_item_ptr->workspace_ptr);
 }
 
 /* ------------------------------------------------------------------------- */

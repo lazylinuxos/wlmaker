@@ -108,6 +108,14 @@ struct _wlmtk_panel_t {
 
     /** Positioning parameters. */
     wlmtk_panel_positioning_t positioning;
+    /** Whether the panel is part of a dock. See @ref wlmtk_panel_set_docked. */
+    bool                      docked;
+    /** Whether the panel covers others. See @ref wlmtk_panel_set_covering. */
+    bool                      covering;
+    /** Horizontal offset. See @ref wlmtk_panel_set_drag_offset. */
+    int                       drag_x;
+    /** Vertical offset. See @ref wlmtk_panel_set_drag_offset. */
+    int                       drag_y;
 };
 
 /**
@@ -197,6 +205,55 @@ void wlmtk_panel_commit(
     wlmtk_panel_t *panel_ptr,
     uint32_t serial,
     const wlmtk_panel_positioning_t *positioning_ptr);
+
+/**
+ * Whether the panel spans a full edge of the output, and reserves an
+ * exclusive zone there: Anchored to both ends of an edge (eg. BOTTOM, LEFT
+ * and RIGHT, for a shelf at the bottom), with a positive exclusive zone.
+ * Like on Window Maker, such panels are arranged first, across the whole
+ * edge; the other panels (eg. the Clip and Dock) get what remains.
+ *
+ * @param panel_ptr
+ *
+ * @return true if the panel spans a full edge, exclusively. Not if it covers
+ *     the other panels, see @ref wlmtk_panel_set_covering.
+ */
+bool wlmtk_panel_spans_full_edge(const wlmtk_panel_t *panel_ptr);
+
+/**
+ * Has the panel positioned as part of a dock (the Dock, the Clip): Only
+ * panels spanning a full edge push it inward, not the zones of others. So two
+ * docks may share an edge, and the panels that make up one stay together.
+ *
+ * Takes effect when the panel's layer is configured next.
+ *
+ * @param panel_ptr
+ * @param docked
+ */
+void wlmtk_panel_set_docked(wlmtk_panel_t *panel_ptr, bool docked);
+
+/**
+ * Has the panel cover the panels and docks at its edge (eg. an on-screen
+ * keyboard), as Window Maker does for one that is at the edge of the screen:
+ * It is placed within the full output, and its exclusive zone counts from
+ * there, not added to that of the panels it covers. These stay where they are.
+ *
+ * Takes effect when the panel's layer is configured next.
+ *
+ * @param panel_ptr
+ * @param covering
+ */
+void wlmtk_panel_set_covering(wlmtk_panel_t *panel_ptr, bool covering);
+
+/**
+ * Shows the panel at an offset from its position, eg. while being dragged.
+ * The exclusive zone remains where it was.
+ *
+ * @param panel_ptr
+ * @param x
+ * @param y
+ */
+void wlmtk_panel_set_drag_offset(wlmtk_panel_t *panel_ptr, int x, int y);
 
 /**
  * Computes the requested dimension for the panel.

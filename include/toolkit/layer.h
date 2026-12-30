@@ -98,6 +98,64 @@ void wlmtk_layer_reconfigure_output(
     struct wlr_box *usable_area_ptr);
 
 /**
+ * One pass of @ref wlmtk_layer_reconfigure_output: Only the panels that span
+ * a full edge with an exclusive zone, or only the others. The desktop runs the
+ * first pass for all layers before the second, so a panel avoids the exclusive
+ * zones of the panels in every layer.
+ *
+ * @param layer_ptr
+ * @param wlr_output_ptr
+ * @param usable_area_ptr     In: the area left by the panels configured
+ *                            before. Out: minus the exclusive zones of these.
+ * @param dock_area_ptr       NULL: The first pass. Else, the area it left,
+ *                            for the docks. See @ref wlmtk_panel_set_docked.
+ */
+void wlmtk_layer_reconfigure_output_pass(
+    wlmtk_layer_t *layer_ptr,
+    struct wlr_output *wlr_output_ptr,
+    struct wlr_box *usable_area_ptr,
+    const struct wlr_box *dock_area_ptr);
+
+/**
+ * Configures the panels that cover the others, between the two passes of
+ * @ref wlmtk_layer_reconfigure_output_pass: The docks do not avoid them, the
+ * other panels do. See @ref wlmtk_panel_set_covering.
+ *
+ * @param layer_ptr
+ * @param wlr_output_ptr
+ * @param usable_area_ptr     Updated.
+ */
+void wlmtk_layer_reconfigure_output_covering(
+    wlmtk_layer_t *layer_ptr,
+    struct wlr_output *wlr_output_ptr,
+    struct wlr_box *usable_area_ptr);
+
+/**
+ * Subtracts the exclusive zones of this layer's visible panels that span a
+ * full edge. Does not configure any.
+ *
+ * @param layer_ptr
+ * @param wlr_output_ptr
+ * @param area_ptr            Updated.
+ */
+void wlmtk_layer_subtract_full_edge(
+    wlmtk_layer_t *layer_ptr,
+    struct wlr_output *wlr_output_ptr,
+    struct wlr_box *area_ptr);
+
+/**
+ * @return Whether the layer has the output already. It does not (yet) while
+ *     other listeners handle the output layout's `change` signal.
+ */
+bool wlmtk_layer_has_output(
+    wlmtk_layer_t *layer_ptr,
+    struct wlr_output *wlr_output_ptr);
+
+/** @return The output of the layer output. */
+struct wlr_output *wlmtk_layer_output_get_wlr_output(
+    wlmtk_layer_output_t *layer_output_ptr);
+
+/**
  * Calls @ref wlmtk_panel_compute_dimensions for each contained panel.
  *
  * The Wayland protocol spells it is 'undefined' how panels (layer shells)
