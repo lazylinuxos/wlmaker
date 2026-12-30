@@ -82,6 +82,8 @@ struct _wlmtk_surface_t {
     /** Number of copies at @ref shape_trees_ptr. */
     size_t                    shape_trees;
 
+    /** Listener for the `events.destroy` signal of `wlr_surface`. */
+    struct wl_listener        surface_destroy_listener;
     /** Listener for the `events.commit` signal of `wlr_surface`. */
     struct wl_listener        surface_commit_listener;
     /** Listener for the `map` signal of `wlr_surface`. */
@@ -365,29 +367,7 @@ bool _wlmtk_surface_init(
         &surface_ptr->element_pointer_motion_listener,
         _wlmtk_surface_handle_element_pointer_motion);
 
-    surface_ptr->wlr_surface_ptr = wlr_surface_ptr;
-    if (NULL != surface_ptr->wlr_surface_ptr) {
-        surface_ptr->wlr_surface_ptr->data = surface_ptr;
-        wlmtk_util_connect_listener_signal(
-            &wlr_surface_ptr->events.commit,
-            &surface_ptr->surface_commit_listener,
-            _wlmtk_surface_handle_surface_commit);
-        wlmtk_util_connect_listener_signal(
-            &wlr_surface_ptr->events.map,
-            &surface_ptr->surface_map_listener,
-            _wlmtk_surface_handle_surface_map);
-        wlmtk_util_connect_listener_signal(
-            &wlr_surface_ptr->events.unmap,
-            &surface_ptr->surface_unmap_listener,
-            _wlmtk_surface_handle_surface_unmap);
-        surface_ptr->wlr_surface_ptr->data = surface_ptr;
-
-        // XWayland associates a window with a surface that may have been
-        // drawn already: The next commit can be a long time away.
-        surface_ptr->committed_width = wlr_surface_ptr->current.width;
-        surface_ptr->committed_height = wlr_surface_ptr->current.height;
-    }
-
+    _wlmtk_surface_connect_wlr_surface(surface_ptr, wlr_surface_ptr);
     return true;
 }
 
@@ -439,6 +419,7 @@ bool _wlmtk_xdg_surface_init(
  */
 void _wlmtk_surface_fini(wlmtk_surface_t *surface_ptr)
 {
+    _wlmtk_surface_disconnect_wlr_surface(surface_ptr);
     if (_wlmtk_surface_pressed_ptr == surface_ptr) {
         _wlmtk_surface_pressed_ptr = NULL;
     }
@@ -447,14 +428,6 @@ void _wlmtk_surface_fini(wlmtk_surface_t *surface_ptr)
     if (NULL != surface_ptr->wlr_scene_tree_ptr) {
         wlmtk_util_disconnect_listener(
             &surface_ptr->wlr_scene_tree_node_destroy_listener);
-    }
-
-    if (NULL != surface_ptr->wlr_surface_ptr) {
-        surface_ptr->wlr_surface_ptr->data = NULL;
-        surface_ptr->wlr_surface_ptr = NULL;
-        wlmtk_util_disconnect_listener(&surface_ptr->surface_commit_listener);
-        wlmtk_util_disconnect_listener(&surface_ptr->surface_map_listener);
-        wlmtk_util_disconnect_listener(&surface_ptr->surface_unmap_listener);
     }
 
     wlmtk_util_disconnect_listener(
@@ -1148,6 +1121,11 @@ void _wlmtk_surface_connect_wlr_surface(
         &wlr_surface_ptr->events.unmap,
         &surface_ptr->surface_unmap_listener,
         _wlmtk_surface_handle_surface_unmap);
+
+    // XWayland associates a window with a surface that may have been
+    // drawn already: The next commit can be a long time away.
+    surface_ptr->committed_width = wlr_surface_ptr->current.width;
+    surface_ptr->committed_height = wlr_surface_ptr->current.height;
 }
 
 /* ------------------------------------------------------------------------- */

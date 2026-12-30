@@ -195,15 +195,8 @@ void wlmtk_element_attach_to_scene_graph(
     if (NULL == element_ptr->wlr_scene_node_ptr) {
         struct wlr_scene_node *n = element_ptr->vmt.create_scene_node(
             element_ptr, parent_wlr_scene_tree_ptr);
-        wlmtk_util_connect_listener_signal(
-            &element_ptr->wlr_scene_node_ptr->events.destroy,
-            &element_ptr->wlr_scene_node_destroy_listener,
-            handle_wlr_scene_node_destroy);
-        wlr_scene_node_set_enabled(element_ptr->wlr_scene_node_ptr,
-                                   element_ptr->visible);
-        wlr_scene_node_set_position(element_ptr->wlr_scene_node_ptr,
-                                    element_ptr->x,
-                                    element_ptr->y);
+        if (NULL == n) return;
+        wlmtk_element_set_wlr_scene_node(element_ptr, n);
         wlmtk_element_update_clip(element_ptr);
         _wlmtk_element_apply_clip(element_ptr);
         return;
@@ -221,6 +214,25 @@ void wlmtk_element_attach_to_scene_graph(
 }
 
 /* ------------------------------------------------------------------------- */
+void wlmtk_element_set_wlr_scene_node(
+    wlmtk_element_t *element_ptr,
+    struct wlr_scene_node *wlr_scene_node_ptr)
+{
+    BS_ASSERT(NULL == element_ptr->wlr_scene_node_ptr);
+
+    element_ptr->wlr_scene_node_ptr = wlr_scene_node_ptr;
+    wlmtk_util_connect_listener_signal(
+        &element_ptr->wlr_scene_node_ptr->events.destroy,
+        &element_ptr->wlr_scene_node_destroy_listener,
+        handle_wlr_scene_node_destroy);
+    wlr_scene_node_set_enabled(element_ptr->wlr_scene_node_ptr,
+                               element_ptr->visible);
+    wlr_scene_node_set_position(element_ptr->wlr_scene_node_ptr,
+                                element_ptr->x,
+                                element_ptr->y);
+}
+
+/* ------------------------------------------------------------------------- */
 void wlmtk_element_set_visible(wlmtk_element_t *element_ptr, bool visible)
 {
     // Nothing to do?
@@ -229,6 +241,11 @@ void wlmtk_element_set_visible(wlmtk_element_t *element_ptr, bool visible)
     element_ptr->visible = visible;
     if (NULL != element_ptr->wlr_scene_node_ptr) {
         _wlmtk_element_update_enabled(element_ptr);
+    }
+
+    if (!visible) {
+        wlmtk_element_pointer_blur(element_ptr);
+        wlmtk_element_keyboard_blur(element_ptr);
     }
 
     wlmtk_element_invalidate_parent_layout(element_ptr);

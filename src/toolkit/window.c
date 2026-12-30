@@ -239,9 +239,6 @@ static void _wlmtk_window_set_decoration_width(wlmtk_window_t *window_ptr);
 static void _wlmtk_window_menu_request_close_handler(
     struct wl_listener *listener_ptr,
     void *data_ptr);
-static void _wlmtk_window_preferred_wlr_output_destroy_handler(
-    struct wl_listener *listener_ptr,
-    void *data_ptr);
 
 static void _wlmtk_window_style_destroy(bs_ref_t *ref_ptr);
 
@@ -671,6 +668,8 @@ void wlmtk_window_set_preferred_wlr_output(
     wlmtk_window_t *window_ptr,
     struct wlr_output *wlr_output_ptr)
 {
+    if (window_ptr->preferred_wlr_output_ptr == wlr_output_ptr) return;
+
     if (NULL != window_ptr->preferred_wlr_output_ptr) {
         wlmtk_util_disconnect_listener(
             &window_ptr->preferred_output_destroy_listener);
@@ -1877,19 +1876,6 @@ void _wlmtk_window_menu_request_close_handler(
     wlmtk_window_t *window_ptr = BS_CONTAINER_OF(
         listener_ptr, wlmtk_window_t, menu_request_close_listener);
     wlmtk_window_menu_set_enabled(window_ptr, false);
-}
-
-/* ------------------------------------------------------------------------- */
-/** Preferred output got destroyed. Clear it. */
-void _wlmtk_window_preferred_wlr_output_destroy_handler(
-    struct wl_listener *listener_ptr,
-    __UNUSED__ void *data_ptr)
-{
-    wlmtk_window_t *window_ptr = BS_CONTAINER_OF(
-        listener_ptr, wlmtk_window_t, preferred_wlr_output_destroy_listener);
-    wlmtk_util_disconnect_listener(
-        &window_ptr->preferred_wlr_output_destroy_listener);
-    window_ptr->preferred_wlr_output_ptr = NULL;
 }
 
 /* ------------------------------------------------------------------------- */

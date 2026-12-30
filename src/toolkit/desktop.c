@@ -107,10 +107,6 @@ struct _wlmtk_desktop_t {
 };
 
 static void _wlmtk_desktop_element_layout(wlmtk_element_t *element_ptr);
-static bool _wlmtk_desktop_layout_output(
-    struct wl_list *link_ptr,
-    void *ud_ptr);
-
 static void _wlmtk_desktop_refresh_shown(
     wlmtk_desktop_t *desktop_ptr,
     wlmtk_workspace_t *preferred_ptr);
@@ -203,6 +199,22 @@ wlmtk_desktop_t *wlmtk_desktop_create(
         &desktop_ptr->container.super_element,
         &_wlmtk_desktop_element_vmt);
 
+    if (!wlmtk_container_init(&desktop_ptr->unlock_container) ||
+        !wlmtk_container_init(&desktop_ptr->lock_container)) {
+        wlmtk_desktop_destroy(desktop_ptr);
+        return NULL;
+    }
+    wlmtk_element_set_visible(
+        &desktop_ptr->unlock_container.super_element, true);
+    wlmtk_container_add_element(
+        &desktop_ptr->container,
+        &desktop_ptr->unlock_container.super_element);
+    wlmtk_container_add_element(
+        &desktop_ptr->container,
+        &desktop_ptr->lock_container.super_element);
+    wlmtk_element_set_visible(
+        &desktop_ptr->lock_container.super_element, false);
+
     // Before the layers: they hold a pointer to it.
     wl_signal_init(&desktop_ptr->events.usable_area_changed);
     for (int i = 0; i <= WLMTK_DESKTOP_LAYER_OVERLAY; ++i) {
@@ -230,7 +242,7 @@ wlmtk_desktop_t *wlmtk_desktop_create(
     wlmtk_layer_t *bottom_layer_ptr = wlmtk_desktop_get_layer(
         desktop_ptr, WLMTK_DESKTOP_LAYER_BOTTOM);
     wlmtk_container_add_element_atop(
-        &desktop_ptr->container,
+        &desktop_ptr->unlock_container,
         wlmtk_layer_element(bottom_layer_ptr),
         &desktop_ptr->workspace_window_container.super_element);
 
@@ -248,7 +260,7 @@ wlmtk_desktop_t *wlmtk_desktop_create(
     wlmtk_layer_t *top_layer_ptr = wlmtk_desktop_get_layer(
         desktop_ptr, WLMTK_DESKTOP_LAYER_TOP);
     wlmtk_container_add_element_atop(
-        &desktop_ptr->container,
+        &desktop_ptr->unlock_container,
         wlmtk_layer_element(top_layer_ptr),
         &desktop_ptr->workspace_fullscreen_container.super_element);
 
@@ -675,8 +687,10 @@ bool wlmtk_desktop_lock(
 
     // A grab held through the desktop (an open menu, a move) would keep
     // routing the pointer to its element, below the lock.
-    wlmtk_element_pointer_grab_cancel(&desktop_ptr->container.super_element);
-    wlmtk_workspace_enable(desktop_ptr->current_workspace_ptr, false);
+    wlmtk_element_pointer_grab_cancel(wlmtk_desktop_element(desktop_ptr));
+    if (NULL != desktop_ptr->current_workspace_ptr) {
+        wlmtk_workspace_enable(desktop_ptr->current_workspace_ptr, false);
+    }
 
     wlmtk_rectangle_set_size(
         desktop_ptr->curtain_rectangle_ptr,
@@ -1093,9 +1107,8 @@ bool _wlmtk_desktop_element_pointer_accepts_motion(
 /**
  * Implements @ref wlmtk_element_vmt_t::pointer_button. Handle button events.
  *
- * When locked, a grab taken through the desktop since the lock (eg. an X11
- * menu that waited for the buttons to be released) is cancelled: The pointer
- * stays with the lock. The lock's own grab (a press on a lock surface) stays.
+ * When locked, the desktop container will forward the events strictly only to
+ * the lock container.
  *
  * @param element_ptr
  * @param button_event_ptr
@@ -1208,6 +1221,27 @@ bool _wlmtk_desktop_element_keyboard_event(
 }
 
 /* ------------------------------------------------------------------------- */
+/** Forwards translated keys to the locked element, if locked. */
+bool _wlmtk_desktop_element_keyboard_sym(
+        wlmtk_element_t *element_ptr,
+        xkb_keysym_t keysym,
+        enum xkb_key_direction direction,
+        uint32_t modifiers)
+{
+    wlmtk_desktop_t *desktop_ptr = BS_CONTAINER_OF(
+        element_ptr, wlmtk_desktop_t, container.super_element);
+
+    if (!desktop_ptr->locked) {
+        return desktop_ptr->orig_super_element_vmt.keyboard_sym(
+            element_ptr, keysym, direction, modifiers);
+    } else if (NULL != desktop_ptr->lock_element_ptr) {
+        return wlmtk_element_keyboard_sym(
+            desktop_ptr->lock_element_ptr, keysym, direction, modifiers);
+    }
+    return false;
+}
+
+/* ------------------------------------------------------------------------- */
 /** Handles wlr_output_layout::events::destroy. */
 void _wlmtk_desktop_handle_output_layout_destroy(
     struct wl_listener *listener_ptr,
@@ -1304,6 +1338,10 @@ static void test_workspaces(bs_test_t *test_ptr);
 static void test_output_workspaces(bs_test_t *test_ptr);
 static void test_output_focus(bs_test_t *test_ptr);
 static void test_layout(bs_test_t *test_ptr);
+static void test_workspaces_when_locked(bs_test_t *test_ptr);
+static void test_pointer_when_locked(bs_test_t *test_ptr);
+static void test_grabbed_pointer_when_locked(bs_test_t *test_ptr);
+static void test_keyboard_when_locked(bs_test_t *test_ptr);
 static void test_layout_across_layers(bs_test_t *test_ptr);
 static void test_focus_follows_pointer(bs_test_t *test_ptr);
 static void test_lock_cancels_pointer_grab(bs_test_t *test_ptr);
@@ -1317,6 +1355,10 @@ static const bs_test_case_t _wlmtk_desktop_test_cases[] = {
     { 1, "output_workspaces", test_output_workspaces },
     { 1, "output_focus", test_output_focus },
     { 1, "layout", test_layout },
+    { 1, "workspaces_when_locked", test_workspaces_when_locked },
+    { 1, "pointer_when_locked", test_pointer_when_locked },
+    { 1, "grabbed_pointer_when_locked", test_grabbed_pointer_when_locked },
+    { 1, "keyboard_when_locked", test_keyboard_when_locked },
     { 1, "layout_across_layers", test_layout_across_layers },
     { 1, "focus_follows_pointer", test_focus_follows_pointer },
     { 1, "lock_cancels_pointer_grab", test_lock_cancels_pointer_grab },
@@ -1948,6 +1990,318 @@ void test_layout(bs_test_t *test_ptr)
     wlr_output_layout_remove(c->wlr_output_layout_ptr, &o2);
     wlr_output_layout_remove(c->wlr_output_layout_ptr, &o1);
     wlmtk_desktop_destroy(desktop_ptr);
+}
+
+/* ------------------------------------------------------------------------- */
+/** Tests adding/removing workspaces when locked. */
+void test_workspaces_when_locked(bs_test_t *test_ptr)
+{
+    struct _wlmtk_desktop_test_context *c = bs_test_context(test_ptr);
+    wlmtk_desktop_t *d = wlmtk_desktop_create(
+        c->wlr_scene_ptr, &c->style, c->wlr_output_layout_ptr);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, d);
+
+    static const struct wlmtk_tile_style tstyle = {};
+    wlmtk_workspace_t *ws1 = wlmtk_workspace_create(
+        c->wlr_output_layout_ptr, "1", &tstyle);
+    wlmtk_desktop_add_workspace(d, ws1);
+    wlmtk_workspace_t *ws2 = wlmtk_workspace_create(
+        c->wlr_output_layout_ptr, "2", &tstyle);
+    wlmtk_desktop_add_workspace(d, ws2);
+
+    // Switch back and forth, with cycling: Works when unlocked.
+    BS_TEST_VERIFY_EQ(test_ptr, ws1, wlmtk_desktop_get_current_workspace(d));
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_workspace_enabled(ws1));
+    wlmtk_desktop_switch_to_next_workspace(d);
+    BS_TEST_VERIFY_EQ(test_ptr, ws2, wlmtk_desktop_get_current_workspace(d));
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_workspace_enabled(ws2));
+    wlmtk_desktop_switch_to_next_workspace(d);
+    BS_TEST_VERIFY_EQ(test_ptr, ws1, wlmtk_desktop_get_current_workspace(d));
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_workspace_enabled(ws1));
+
+    wlmtk_desktop_switch_to_previous_workspace(d);
+    BS_TEST_VERIFY_EQ(test_ptr, ws2, wlmtk_desktop_get_current_workspace(d));
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_workspace_enabled(ws2));
+    wlmtk_desktop_switch_to_previous_workspace(d);
+    BS_TEST_VERIFY_EQ(test_ptr, ws1, wlmtk_desktop_get_current_workspace(d));
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_workspace_enabled(ws1));
+
+    wlmtk_fake_element_t *fe = wlmtk_fake_element_create();
+    wlmtk_element_set_visible(&fe->element, true);
+    wlmtk_desktop_lock(d, &fe->element);
+    BS_TEST_VERIFY_TRUE(test_ptr, d->locked);
+
+    // Lock. Switching workspaces is OK, but must not enable workspaces.
+    wlmtk_desktop_switch_to_next_workspace(d);
+    BS_TEST_VERIFY_EQ(test_ptr, ws2, wlmtk_desktop_get_current_workspace(d));
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmtk_workspace_enabled(ws1));
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmtk_workspace_enabled(ws2));
+
+    wlmtk_desktop_switch_to_previous_workspace(d);
+    BS_TEST_VERIFY_EQ(test_ptr, ws1, wlmtk_desktop_get_current_workspace(d));
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmtk_workspace_enabled(ws1));
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmtk_workspace_enabled(ws2));
+
+    // When unlocking, the current workspace must become enabled.
+    wlmtk_desktop_unlock(d, &fe->element);
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_workspace_enabled(ws1));
+    BS_TEST_VERIFY_FALSE(test_ptr, d->locked);
+
+    // Lock again. Now, remove the current workspace (ws1). This must switch
+    // to ws2, but leave it disabled.
+    wlmtk_desktop_lock(d, &fe->element);
+    wlmtk_desktop_remove_workspace(d, ws1);
+    BS_TEST_VERIFY_EQ(test_ptr, ws2, wlmtk_desktop_get_current_workspace(d));
+    BS_TEST_VERIFY_FALSE(test_ptr, wlmtk_workspace_enabled(ws2));
+    wlmtk_desktop_remove_workspace(d, ws2);
+    BS_TEST_VERIFY_EQ(test_ptr, NULL, wlmtk_desktop_get_current_workspace(d));
+    wlmtk_desktop_unlock(d, &fe->element);
+
+    wlmtk_workspace_destroy(ws2);
+    wlmtk_workspace_destroy(ws1);
+
+    wlmtk_element_destroy(&fe->element);
+    wlmtk_desktop_destroy(d);
+}
+
+/* ------------------------------------------------------------------------- */
+/** Tests routing of pointer events when locked. */
+void test_pointer_when_locked(bs_test_t *test_ptr)
+{
+    struct _wlmtk_desktop_test_context *c = bs_test_context(test_ptr);
+    wlmtk_desktop_t *d = wlmtk_desktop_create(
+        c->wlr_scene_ptr, &c->style, c->wlr_output_layout_ptr);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, d);
+
+    static const struct wlmtk_tile_style tstyle = {};
+    wlmtk_workspace_t *ws1 = wlmtk_workspace_create(
+        c->wlr_output_layout_ptr, "1", &tstyle);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, ws1);
+    wlmtk_desktop_add_workspace(d, ws1);
+
+    // Fake element for the window.
+    wlmtk_fake_element_t *wfe = wlmtk_fake_element_create();
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, wfe);
+    wlmtk_fake_element_set_dimensions(wfe, 200, 100);
+    wlmtk_window_t *w = wlmtk_test_window_create(&wfe->element);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, w);
+    wlmtk_workspace_map_window(ws1, w);
+
+    wlmtk_util_test_listener_t wfe_pl;
+    wlmtk_util_connect_test_listener(
+        &wfe->element.events.pointer_leave, &wfe_pl);
+
+    // Fake element for the lock.
+    wlmtk_fake_element_t *lfe = wlmtk_fake_element_create();
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, lfe);
+    wlmtk_fake_element_set_dimensions(lfe, 200, 100);
+    wlmtk_element_set_visible(&lfe->element, true);
+
+    // Unlocked: Motion event goes to the mapped window.
+    wlmtk_pointer_motion_event_t mev = { .x = 50, .y = 25 };
+    BS_TEST_VERIFY_TRUE(
+        test_ptr,
+        wlmtk_element_pointer_motion(wlmtk_desktop_element(d), &mev));
+    BS_TEST_VERIFY_TRUE(test_ptr, wfe->pointer_accepts_motion_called);
+    wfe->pointer_accepts_motion_called = false;
+    BS_TEST_VERIFY_NEQ(test_ptr, NULL, d->container.pointer_focus_element_ptr);
+    BS_TEST_VERIFY_TRUE(test_ptr, wfe->element.pointer_inside);
+
+    // Button event goes to the mapped window.
+    wlmtk_button_event_t bev = {};
+    BS_TEST_VERIFY_TRUE(
+        test_ptr,
+        wlmtk_element_pointer_button(wlmtk_desktop_element(d), &bev));
+    BS_TEST_VERIFY_TRUE(test_ptr, wfe->pointer_button_called);
+    wfe->pointer_button_called = false;
+
+    // Axis event goes to the mapped window.
+    struct wlr_pointer_axis_event aev = {};
+    BS_TEST_VERIFY_TRUE(
+        test_ptr,
+        wlmtk_element_pointer_axis(wlmtk_desktop_element(d), &aev));
+    BS_TEST_VERIFY_TRUE(test_ptr, wfe->pointer_axis_called);
+    wfe->pointer_axis_called = false;
+
+    // Lock the desktop
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_desktop_lock(d, &lfe->element));
+
+    // Pointer focus must now be on the lock element.
+    BS_TEST_VERIFY_EQ(test_ptr, 1, wfe_pl.calls);
+    wlmtk_util_clear_test_listener(&wfe_pl);
+    BS_TEST_VERIFY_FALSE(test_ptr, wfe->element.pointer_inside);
+    BS_TEST_VERIFY_TRUE(test_ptr, lfe->element.pointer_inside);
+
+    // Motion events are now directed to the lock element.
+    BS_TEST_VERIFY_TRUE(
+        test_ptr,
+        wlmtk_element_pointer_motion(wlmtk_desktop_element(d), &mev));
+    BS_TEST_VERIFY_FALSE(test_ptr, wfe->pointer_accepts_motion_called);
+    BS_TEST_VERIFY_TRUE(test_ptr, lfe->pointer_accepts_motion_called);
+
+    // Button events go to the lock element.
+    BS_TEST_VERIFY_TRUE(
+        test_ptr,
+        wlmtk_element_pointer_button(wlmtk_desktop_element(d), &bev));
+    BS_TEST_VERIFY_FALSE(test_ptr, wfe->pointer_button_called);
+    BS_TEST_VERIFY_TRUE(test_ptr, lfe->pointer_button_called);
+    lfe->pointer_button_called = false;
+
+    // Axis event goes to the lock element.
+    BS_TEST_VERIFY_TRUE(
+        test_ptr,
+        wlmtk_element_pointer_axis(wlmtk_desktop_element(d), &aev));
+    BS_TEST_VERIFY_FALSE(test_ptr, wfe->pointer_axis_called);
+    BS_TEST_VERIFY_TRUE(test_ptr, lfe->pointer_axis_called);
+    lfe->pointer_axis_called = false;
+
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_desktop_unlock(d, &lfe->element));
+
+    // Post unlock: Pointer focus most again be with the window.
+    BS_TEST_VERIFY_TRUE(test_ptr, wfe->element.pointer_inside);
+    BS_TEST_VERIFY_FALSE(test_ptr, lfe->element.pointer_inside);
+
+    wlmtk_util_disconnect_listener(&wfe_pl.listener);
+
+    wlmtk_workspace_unmap_window(ws1, w);
+    wlmtk_window_destroy(w);
+    wlmtk_element_destroy(&wfe->element);
+    wlmtk_element_destroy(&lfe->element);
+
+    wlmtk_desktop_destroy(d);
+}
+
+/* ------------------------------------------------------------------------- */
+/** Verifies that pointer grab is broken when desktop locks. */
+void test_grabbed_pointer_when_locked(bs_test_t *test_ptr)
+{
+    struct _wlmtk_desktop_test_context *c = bs_test_context(test_ptr);
+    wlmtk_desktop_t *d = wlmtk_desktop_create(
+        c->wlr_scene_ptr, &c->style, c->wlr_output_layout_ptr);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, d);
+
+    static const struct wlmtk_tile_style tstyle = {};
+    wlmtk_workspace_t *ws1 = wlmtk_workspace_create(
+        c->wlr_output_layout_ptr, "1", &tstyle);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, ws1);
+    wlmtk_desktop_add_workspace(d, ws1);
+
+    // Fake element for the window.
+    wlmtk_fake_element_t *wfe = wlmtk_fake_element_create();
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, wfe);
+    wlmtk_fake_element_set_dimensions(wfe, 200, 100);
+    wlmtk_window_t *w = wlmtk_test_window_create(&wfe->element);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, w);
+    wlmtk_workspace_map_window(ws1, w);
+
+    // Fake element for the lock.
+    wlmtk_fake_element_t *lfe = wlmtk_fake_element_create();
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, lfe);
+    wlmtk_fake_element_set_dimensions(lfe, 200, 100);
+    wlmtk_element_set_visible(&lfe->element, true);
+
+    BS_TEST_VERIFY_EQ(
+        test_ptr, NULL, d->container.pointer_grab_element_ptr);
+    wlmtk_container_pointer_grab(
+        wfe->element.parent_container_ptr,
+        &wfe->element);
+    BS_TEST_VERIFY_NEQ(
+        test_ptr, NULL, d->container.pointer_grab_element_ptr);
+
+    // Lock the desktop. Must break the pointer grab.
+    wfe->pointer_grab_cancel_called = false;
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_desktop_lock(d, &lfe->element));
+    BS_TEST_VERIFY_EQ(
+        test_ptr, NULL, d->container.pointer_grab_element_ptr);
+    BS_TEST_VERIFY_EQ(
+        test_ptr, NULL, d->unlock_container.pointer_grab_element_ptr);
+    BS_TEST_VERIFY_TRUE(test_ptr, wfe->pointer_grab_cancel_called);
+
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_desktop_unlock(d, &lfe->element));
+    wlmtk_element_destroy(&lfe->element);
+
+    wlmtk_workspace_unmap_window(ws1, w);
+    wlmtk_window_destroy(w);
+    wlmtk_element_destroy(&wfe->element);
+
+    wlmtk_desktop_destroy(d);
+}
+
+/* ------------------------------------------------------------------------- */
+/** Verifies keyboard events do not reach unlocked elements after locking. */
+void test_keyboard_when_locked(bs_test_t *test_ptr)
+{
+    struct _wlmtk_desktop_test_context *c = bs_test_context(test_ptr);
+    wlmtk_desktop_t *d = wlmtk_desktop_create(
+        c->wlr_scene_ptr, &c->style, c->wlr_output_layout_ptr);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, d);
+    struct wlr_keyboard_key_event kev = {};
+
+    static const struct wlmtk_tile_style tstyle = {};
+    wlmtk_workspace_t *ws1 = wlmtk_workspace_create(
+        c->wlr_output_layout_ptr, "1", &tstyle);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, ws1);
+    wlmtk_desktop_add_workspace(d, ws1);
+
+    wlmtk_fake_element_t *wfe = wlmtk_fake_element_create();
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, wfe);
+    wlmtk_fake_element_set_dimensions(wfe, 200, 100);
+    wlmtk_window_t *w = wlmtk_test_window_create(&wfe->element);
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, w);
+    wlmtk_workspace_map_window(ws1, w);
+
+    // Fake element for the lock.
+    wlmtk_fake_element_t *lfe = wlmtk_fake_element_create();
+    BS_TEST_VERIFY_NEQ_OR_RETURN(test_ptr, NULL, lfe);
+    wlmtk_fake_element_set_dimensions(lfe, 200, 100);
+    wlmtk_element_set_visible(&lfe->element, true);
+
+    // Verify keyboard is passed to the fake element (after grab).
+    wlmtk_fake_element_grab_keyboard(wfe);
+    BS_TEST_VERIFY_TRUE(test_ptr, wfe->has_keyboard_focus);
+    BS_TEST_VERIFY_NEQ(
+        test_ptr,
+        NULL,
+        d->unlock_container.keyboard_focus_element_ptr);
+    BS_TEST_VERIFY_TRUE(
+        test_ptr,
+        wlmtk_element_keyboard_event(wlmtk_desktop_element(d), &kev));
+    BS_TEST_VERIFY_TRUE(test_ptr, wfe->keyboard_event_called);
+    wfe->keyboard_event_called = false;
+    BS_TEST_VERIFY_TRUE(
+        test_ptr,
+        wlmtk_element_keyboard_sym(wlmtk_desktop_element(d), 0, 0, 0));
+    BS_TEST_VERIFY_TRUE(test_ptr, wfe->keyboard_sym_called);
+    wfe->keyboard_sym_called = false;
+
+    // Lock the desktop
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_desktop_lock(d, &lfe->element));
+    BS_TEST_VERIFY_EQ(
+        test_ptr,
+        NULL,
+        d->unlock_container.keyboard_focus_element_ptr);
+    BS_TEST_VERIFY_FALSE(test_ptr, wfe->has_keyboard_focus);
+
+    // Verify the keyboard events now go to the lock element.
+    BS_TEST_VERIFY_TRUE(
+        test_ptr,
+        wlmtk_element_keyboard_event(wlmtk_desktop_element(d), &kev));
+    BS_TEST_VERIFY_TRUE(test_ptr, lfe->keyboard_event_called);
+    BS_TEST_VERIFY_FALSE(test_ptr, wfe->keyboard_event_called);
+    BS_TEST_VERIFY_TRUE(
+        test_ptr,
+        wlmtk_element_keyboard_sym(wlmtk_desktop_element(d), 0, 0, 0));
+    BS_TEST_VERIFY_TRUE(test_ptr, lfe->keyboard_sym_called);
+    BS_TEST_VERIFY_FALSE(test_ptr, wfe->keyboard_sym_called);
+
+    BS_TEST_VERIFY_TRUE(test_ptr, wlmtk_desktop_unlock(d, &lfe->element));
+    wlmtk_element_destroy(&lfe->element);
+
+    wlmtk_workspace_unmap_window(ws1, w);
+    wlmtk_window_destroy(w);
+    wlmtk_element_destroy(&wfe->element);
+
+    wlmtk_desktop_destroy(d);
 }
 
 /* ------------------------------------------------------------------------- */

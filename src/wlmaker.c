@@ -377,6 +377,7 @@ int main(__UNUSED__ int argc, __UNUSED__ const char **argv)
     bs_log(BS_INFO, "Starting wlmaker %s (%s)",
            wlm_util_version,
            wlm_util_version_full);
+    if (!wlm_util_check_wlroots_version()) return EXIT_FAILURE;
     _wlmaker_raise_nofile_rlimit();
     // Before any fork(): XWayland (when not lazy) starts with the server.
     pthread_atfork(NULL, NULL, _wlmaker_atfork_child);

@@ -738,13 +738,13 @@ void handle_surface_commit(
     }
     if (NULL != toplevel_icon_ptr->wlr_xwayland_surface_ptr) {
         // The X11 icon window: Its buffer is the tile's content, as drawn.
-        if (NULL == wlr_surface_ptr->buffer) return;
+        if (NULL == toplevel_icon_ptr->wlr_surface_ptr->buffer) return;
         wlmtk_element_t *e = wlmtk_surface_element(
             toplevel_icon_ptr->content_surface_ptr);
         // Centered on the tile with its current size: The first buffer may
         // be smaller than the icon window (eg. wmcpuload's).
-        int w = wlr_surface_ptr->current.width;
-        int h = wlr_surface_ptr->current.height;
+        int w = toplevel_icon_ptr->wlr_surface_ptr->current.width;
+        int h = toplevel_icon_ptr->wlr_surface_ptr->current.height;
         if (NULL == e->parent_container_ptr ||
             w != toplevel_icon_ptr->xwl_width ||
             h != toplevel_icon_ptr->xwl_height) {
@@ -755,7 +755,7 @@ void handle_surface_commit(
         _wlmaker_toplevel_icon_xwl_sync_position(toplevel_icon_ptr);
         return;
     }
-    if (NULL == wlr_surface_ptr->buffer) {
+    if (NULL == toplevel_icon_ptr->wlr_surface_ptr->buffer) {
         // An initial commit is expected with a NULL buffer, so we can
         // respond with a `configure` event.
         toplevel_icon_ptr->pending_serial = wl_display_next_serial(

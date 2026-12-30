@@ -219,9 +219,6 @@ wlmtk_menu_t *wlmtk_menu_create(wlmtk_menu_style_ref_t *style_ref_ptr)
         wlmtk_base_element(&menu_ptr->base), &_wlmtk_menu_element_vmt);
     wlmtk_element_set_visible(wlmtk_base_element(&menu_ptr->base), false);
 
-    wl_signal_init(&menu_ptr->events.open_changed);
-    wl_signal_init(&menu_ptr->events.request_close);
-    wl_signal_init(&menu_ptr->events.destroy);
     wl_signal_init(&menu_ptr->events.outside_press);
     wl_signal_init(&menu_ptr->events.inside_press);
     return menu_ptr;
