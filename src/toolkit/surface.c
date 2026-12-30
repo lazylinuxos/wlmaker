@@ -149,6 +149,9 @@ static bool _wlmtk_surface_element_keyboard_event(
 static void _wlmtk_surface_handle_wlr_scene_tree_node_destroy(
     struct wl_listener *listener_ptr,
     void *data_ptr);
+static void _wlmtk_surface_handle_surface_destroy(
+    struct wl_listener *listener_ptr,
+    void *data_ptr);
 static void _wlmtk_surface_handle_surface_commit(
     struct wl_listener *listener_ptr,
     void *data_ptr);
@@ -178,6 +181,11 @@ static void _wlmtk_surface_commit_size(
     wlmtk_surface_t *surface_ptr,
     int width,
     int height);
+static void _wlmtk_surface_connect_wlr_surface(
+    wlmtk_surface_t *surface_ptr,
+    struct wlr_surface *wlr_surface_ptr);
+static void _wlmtk_surface_disconnect_wlr_surface(
+    wlmtk_surface_t *surface_ptr);
 
 /* == Data ================================================================= */
 
@@ -263,7 +271,8 @@ void wlmtk_surface_set_activated(
 {
     if (surface_ptr->activated == activated) return;
 
-    if (NULL != surface_ptr->wlr_seat_ptr) {
+    if (NULL != surface_ptr->wlr_seat_ptr &&
+        NULL != surface_ptr->wlr_surface_ptr) {
         struct wlr_keyboard *wlr_keyboard_ptr = wlr_seat_get_keyboard(
             surface_ptr->wlr_seat_ptr);
         if (activated) {
@@ -399,6 +408,7 @@ bool _wlmtk_xdg_surface_init(
 {
     BS_ASSERT(NULL != surface_ptr);
     *surface_ptr = (wlmtk_surface_t){};
+    if (NULL == wlr_xdg_surface_ptr) return false;
 
     if (!wlmtk_element_init(&surface_ptr->super_element)) {
         _wlmtk_surface_fini(surface_ptr);
@@ -416,24 +426,8 @@ bool _wlmtk_xdg_surface_init(
         _wlmtk_surface_handle_element_pointer_motion);
 
     surface_ptr->wlr_xdg_surface_ptr = wlr_xdg_surface_ptr;
-    surface_ptr->wlr_surface_ptr = wlr_xdg_surface_ptr->surface;
-    if (NULL != surface_ptr->wlr_surface_ptr) {
-        surface_ptr->wlr_surface_ptr->data = surface_ptr;
-        wlmtk_util_connect_listener_signal(
-            &surface_ptr->wlr_surface_ptr->events.commit,
-            &surface_ptr->surface_commit_listener,
-            _wlmtk_surface_handle_surface_commit);
-        wlmtk_util_connect_listener_signal(
-            &surface_ptr->wlr_surface_ptr->events.map,
-            &surface_ptr->surface_map_listener,
-            _wlmtk_surface_handle_surface_map);
-        wlmtk_util_connect_listener_signal(
-            &surface_ptr->wlr_surface_ptr->events.unmap,
-            &surface_ptr->surface_unmap_listener,
-            _wlmtk_surface_handle_surface_unmap);
-        surface_ptr->wlr_surface_ptr->data = surface_ptr;
-    }
-
+    _wlmtk_surface_connect_wlr_surface(
+        surface_ptr, wlr_xdg_surface_ptr->surface);
     return true;
 }
 
@@ -497,6 +491,7 @@ struct wlr_scene_node *_wlmtk_surface_element_create_scene_node(
     wlmtk_surface_t *surface_ptr = BS_CONTAINER_OF(
         element_ptr, wlmtk_surface_t, super_element);
     BS_ASSERT(NULL == surface_ptr->wlr_scene_tree_ptr);
+    if (NULL == surface_ptr->wlr_surface_ptr) return NULL;
 
     if (NULL != surface_ptr->wlr_xdg_surface_ptr) {
         surface_ptr->wlr_scene_tree_ptr = wlr_scene_xdg_surface_create(
@@ -600,6 +595,8 @@ bool _wlmtk_surface_element_pointer_button(
     wlmtk_surface_t *surface_ptr = BS_CONTAINER_OF(
         element_ptr, wlmtk_surface_t, super_element);
 
+    if (NULL == surface_ptr->wlr_seat_ptr) return false;
+
     // Complain if the surface isn't part of our responsibility.
     struct wlr_surface *focused_wlr_surface_ptr =
         surface_ptr->wlr_seat_ptr->pointer_state.focused_surface;
@@ -692,6 +689,8 @@ bool _wlmtk_surface_element_pointer_axis(
     wlmtk_surface_t *surface_ptr = BS_CONTAINER_OF(
         element_ptr, wlmtk_surface_t, super_element);
 
+    if (NULL == surface_ptr->wlr_seat_ptr) return false;
+
     // Complain if the surface isn't part of our responsibility.
     struct wlr_surface *focused_wlr_surface_ptr =
         surface_ptr->wlr_seat_ptr->pointer_state.focused_surface;
@@ -758,6 +757,20 @@ void _wlmtk_surface_handle_wlr_scene_tree_node_destroy(
     _wlmtk_surface_forget_shape_trees(surface_ptr, false);
     surface_ptr->wlr_scene_tree_ptr = NULL;
     wlmtk_util_disconnect_listener(&surface_ptr->wlr_scene_tree_node_destroy_listener);
+}
+
+/* ------------------------------------------------------------------------- */
+/** Handler for the `destroy` signal of `wlr_surface`. De-connects. */
+static void _wlmtk_surface_handle_surface_destroy(
+    struct wl_listener *listener_ptr,
+    __UNUSED__ void *data_ptr)
+{
+    wlmtk_surface_t *surface_ptr = BS_CONTAINER_OF(
+        listener_ptr, wlmtk_surface_t, surface_destroy_listener);
+
+    _wlmtk_surface_disconnect_wlr_surface(surface_ptr);
+    _wlmtk_surface_handle_wlr_scene_tree_node_destroy(
+        &surface_ptr->wlr_scene_tree_node_destroy_listener, NULL);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1108,6 +1121,49 @@ void _wlmtk_surface_commit_size(
     }
 }
 
+/* ------------------------------------------------------------------------- */
+/** Connects `surface_ptr` to `wlr_surface_ptr`. */
+void _wlmtk_surface_connect_wlr_surface(
+    wlmtk_surface_t *surface_ptr,
+    struct wlr_surface *wlr_surface_ptr)
+{
+    _wlmtk_surface_disconnect_wlr_surface(surface_ptr);
+    if (NULL == wlr_surface_ptr) return;
+
+    surface_ptr->wlr_surface_ptr = wlr_surface_ptr;
+    surface_ptr->wlr_surface_ptr->data = surface_ptr;
+    wlmtk_util_connect_listener_signal(
+        &wlr_surface_ptr->events.destroy,
+        &surface_ptr->surface_destroy_listener,
+        _wlmtk_surface_handle_surface_destroy);
+    wlmtk_util_connect_listener_signal(
+        &wlr_surface_ptr->events.commit,
+        &surface_ptr->surface_commit_listener,
+        _wlmtk_surface_handle_surface_commit);
+    wlmtk_util_connect_listener_signal(
+        &wlr_surface_ptr->events.map,
+        &surface_ptr->surface_map_listener,
+        _wlmtk_surface_handle_surface_map);
+    wlmtk_util_connect_listener_signal(
+        &wlr_surface_ptr->events.unmap,
+        &surface_ptr->surface_unmap_listener,
+        _wlmtk_surface_handle_surface_unmap);
+}
+
+/* ------------------------------------------------------------------------- */
+/** Disconnects `surface_ptr` from @ref wlmtk_surface_t::wlr_surface_ptr. */
+void _wlmtk_surface_disconnect_wlr_surface(wlmtk_surface_t *surface_ptr)
+{
+    if (NULL == surface_ptr->wlr_surface_ptr) return;
+    surface_ptr->wlr_surface_ptr->data = NULL;
+    surface_ptr->wlr_surface_ptr = NULL;
+    wlmtk_util_disconnect_listener(&surface_ptr->surface_destroy_listener);
+    wlmtk_util_disconnect_listener(&surface_ptr->surface_commit_listener);
+    wlmtk_util_disconnect_listener(&surface_ptr->surface_map_listener);
+    wlmtk_util_disconnect_listener(&surface_ptr->surface_unmap_listener);
+
+    surface_ptr->wlr_xdg_surface_ptr = NULL;
+}
 
 /* == Unit tests =========================================================== */
 

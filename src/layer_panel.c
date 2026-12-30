@@ -1721,6 +1721,13 @@ void _wlmaker_layer_panel_handle_surface_unmap(
     if (NULL != layer_output_ptr) {
         wlmtk_layer_output_reconfigure(layer_output_ptr);
     }
+    // The exclusive zone only counts for visible panels: recompute the
+    // usable area now (it was computed at configure time, before the map).
+    wlmtk_layer_output_t *layer_output_ptr = wlmtk_panel_get_layer_output(
+        &layer_panel_ptr->super_panel);
+    if (NULL != layer_output_ptr) {
+        wlmtk_layer_output_reconfigure(layer_output_ptr);
+    }
 }
 
 /* ------------------------------------------------------------------------- */

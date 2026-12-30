@@ -723,16 +723,14 @@ void handle_icon_ack_configure(
  * will we accept `commit` with attached buffers.
  *
  * @param listener_ptr
- * @param data_ptr            Points to the `struct wlr_surface` of the icon.
+ * @param data_ptr
  */
 void handle_surface_commit(
     struct wl_listener *listener_ptr,
-    void *data_ptr)
+    __UNUSED__ void *data_ptr)
 {
     wlmaker_toplevel_icon_t *toplevel_icon_ptr = BS_CONTAINER_OF(
         listener_ptr, wlmaker_toplevel_icon_t, surface_commit_listener);
-    struct wlr_surface *wlr_surface_ptr = data_ptr;
-    BS_ASSERT(toplevel_icon_ptr->wlr_surface_ptr == wlr_surface_ptr);
 
     if (NULL != toplevel_icon_ptr->wlr_layer_surface_v1_ptr) {
         _wlmaker_toplevel_icon_layer_commit(toplevel_icon_ptr);
@@ -769,7 +767,7 @@ void handle_surface_commit(
             toplevel_icon_ptr->pending_serial);
         return;
     }
-    BS_ASSERT(NULL != wlr_surface_ptr->buffer);
+    BS_ASSERT(NULL != toplevel_icon_ptr->wlr_surface_ptr->buffer);
 
     if (!toplevel_icon_ptr->acknowledged) {
         wl_resource_post_error(

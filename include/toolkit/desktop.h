@@ -149,7 +149,7 @@ void wlmtk_desktop_destroy(wlmtk_desktop_t *desktop_ptr);
 wlmtk_desktop_events_t *wlmtk_desktop_events(wlmtk_desktop_t *desktop_ptr);
 
 /**
- * Adds a workspace.
+ * Adds a workspace. Takes ownership of `workspace_ptr`.
  *
  * @param desktop_ptr
  * @param workspace_ptr
@@ -159,7 +159,7 @@ void wlmtk_desktop_add_workspace(
     wlmtk_workspace_t *workspace_ptr);
 
 /**
- * Removes the workspace.
+ * Removes the workspace. Releases ownership of `workspace_ptr`.
  *
  * @param desktop_ptr
  * @param workspace_ptr

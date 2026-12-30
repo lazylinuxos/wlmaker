@@ -23,8 +23,9 @@
 
 #include <libbase/libbase.h>
 #include <stdlib.h>
-#include <wayland-util.h>
+#include <xkbcommon/xkbcommon.h>
 #define WLR_USE_UNSTABLE
+#include <wlr/types/wlr_keyboard.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_scene.h>
@@ -41,7 +42,7 @@
 #include "window.h"
 #include "workspace.h"
 
-struct wlr_keyboard_key_event;
+struct wl_list;
 
 /* == Declarations ========================================================= */
 
@@ -53,6 +54,11 @@ struct _wlmtk_desktop_t {
     wlmtk_element_vmt_t       orig_super_element_vmt;
     /** Extents to be used by desktop. */
     struct wlr_box            extents;
+
+    /** Holds workspaces and layers. Visible iff not locked. */
+    wlmtk_container_t         unlock_container;
+    /** Holds the curtain and lock elements. Visible iff locked. */
+    wlmtk_container_t         lock_container;
 
     /** Events availabe of the desktop. */
     wlmtk_desktop_events_t    events;
@@ -83,6 +89,8 @@ struct _wlmtk_desktop_t {
     /** See @ref wlmtk_desktop_set_overview. NULL if none. */
     wlmtk_element_t           *overview_element_ptr;
 
+    /** Listener for wlr_output_layout::events.destroy. */
+    struct wl_listener        output_layout_destroy_listener;
     /** Listener for wlr_output_layout::events.change. */
     struct wl_listener        output_layout_change_listener;
 
@@ -99,6 +107,9 @@ struct _wlmtk_desktop_t {
 };
 
 static void _wlmtk_desktop_element_layout(wlmtk_element_t *element_ptr);
+static bool _wlmtk_desktop_layout_output(
+    struct wl_list *link_ptr,
+    void *ud_ptr);
 
 static void _wlmtk_desktop_refresh_shown(
     wlmtk_desktop_t *desktop_ptr,
@@ -123,7 +134,15 @@ static bool _wlmtk_desktop_element_pointer_axis(
 static bool _wlmtk_desktop_element_keyboard_event(
     wlmtk_element_t *element_ptr,
     struct wlr_keyboard_key_event *wlr_keyboard_key_event_ptr);
+static bool _wlmtk_desktop_element_keyboard_sym(
+    wlmtk_element_t *element_ptr,
+    xkb_keysym_t keysym,
+    enum xkb_key_direction direction,
+    uint32_t modifiers);
 
+static void _wlmtk_desktop_handle_output_layout_destroy(
+    struct wl_listener *listener_ptr,
+    void *data_ptr);
 static void _wlmtk_desktop_handle_output_layout_change(
     struct wl_listener *listener_ptr,
     void *data_ptr);
@@ -142,6 +161,7 @@ static const wlmtk_element_vmt_t _wlmtk_desktop_element_vmt = {
     .pointer_button = _wlmtk_desktop_element_pointer_button,
     .pointer_axis = _wlmtk_desktop_element_pointer_axis,
     .keyboard_event = _wlmtk_desktop_element_keyboard_event,
+    .keyboard_sym = _wlmtk_desktop_element_keyboard_sym,
 };
 
 /** Arg for iterators that are setting the style. */
@@ -193,7 +213,8 @@ wlmtk_desktop_t *wlmtk_desktop_create(
         }
         wlmtk_element_set_visible(wlmtk_layer_element(layer_ptr), true);
         wlmtk_container_add_element(
-            &desktop_ptr->container, wlmtk_layer_element(layer_ptr));
+            &desktop_ptr->unlock_container,
+            wlmtk_layer_element(layer_ptr));
         desktop_ptr->layer_ptrs[i] = layer_ptr;
     }
 
@@ -231,16 +252,6 @@ wlmtk_desktop_t *wlmtk_desktop_create(
         wlmtk_layer_element(top_layer_ptr),
         &desktop_ptr->workspace_fullscreen_container.super_element);
 
-    desktop_ptr->curtain_rectangle_ptr = wlmtk_rectangle_create(
-        desktop_ptr->extents.width, desktop_ptr->extents.height, 0xff000020);
-    if (NULL == desktop_ptr->curtain_rectangle_ptr) {
-        wlmtk_desktop_destroy(desktop_ptr);
-        return NULL;
-    }
-    wlmtk_container_add_element(
-        &desktop_ptr->container,
-        wlmtk_rectangle_element(desktop_ptr->curtain_rectangle_ptr));
-
     desktop_ptr->background_rectangle_ptr = wlmtk_rectangle_create(
         desktop_ptr->extents.width,
         desktop_ptr->extents.height,
@@ -253,10 +264,24 @@ wlmtk_desktop_t *wlmtk_desktop_create(
         wlmtk_rectangle_element(desktop_ptr->background_rectangle_ptr),
         true);
     wlmtk_container_add_element_atop(
-        &desktop_ptr->container,
+        &desktop_ptr->unlock_container,
         NULL,
         wlmtk_rectangle_element(desktop_ptr->background_rectangle_ptr));
 
+    desktop_ptr->curtain_rectangle_ptr = wlmtk_rectangle_create(
+        desktop_ptr->extents.width, desktop_ptr->extents.height, 0xff000020);
+    if (NULL == desktop_ptr->curtain_rectangle_ptr) {
+        wlmtk_desktop_destroy(desktop_ptr);
+        return NULL;
+    }
+    wlmtk_container_add_element(
+        &desktop_ptr->lock_container,
+        wlmtk_rectangle_element(desktop_ptr->curtain_rectangle_ptr));
+
+    wlmtk_util_connect_listener_signal(
+        &wlr_output_layout_ptr->events.destroy,
+        &desktop_ptr->output_layout_destroy_listener,
+        _wlmtk_desktop_handle_output_layout_destroy);
     wlmtk_util_connect_listener_signal(
         &wlr_output_layout_ptr->events.change,
         &desktop_ptr->output_layout_change_listener,
@@ -280,8 +305,13 @@ wlmtk_desktop_t *wlmtk_desktop_create(
 /* ------------------------------------------------------------------------- */
 void wlmtk_desktop_destroy(wlmtk_desktop_t *desktop_ptr)
 {
-    wlmtk_util_disconnect_listener(
-        &desktop_ptr->output_layout_change_listener);
+    if (NULL != desktop_ptr->lock_element_ptr) {
+        wlmtk_desktop_lock_unreference(
+            desktop_ptr, desktop_ptr->lock_element_ptr);
+    }
+
+    _wlmtk_desktop_handle_output_layout_destroy(
+        &desktop_ptr->output_layout_destroy_listener, NULL);
 
     bs_dllist_for_each(
         &desktop_ptr->workspaces,
@@ -289,13 +319,13 @@ void wlmtk_desktop_destroy(wlmtk_desktop_t *desktop_ptr)
         desktop_ptr);
     if (desktop_ptr->workspace_window_container.super_element.parent_container_ptr) {
         wlmtk_container_remove_element(
-            &desktop_ptr->container,
+            &desktop_ptr->unlock_container,
             &desktop_ptr->workspace_window_container.super_element);
     }
     wlmtk_container_fini(&desktop_ptr->workspace_window_container);
     if (desktop_ptr->workspace_fullscreen_container.super_element.parent_container_ptr) {
         wlmtk_container_remove_element(
-            &desktop_ptr->container,
+            &desktop_ptr->unlock_container,
             &desktop_ptr->workspace_fullscreen_container.super_element);
     }
     wlmtk_container_fini(&desktop_ptr->workspace_fullscreen_container);
@@ -303,7 +333,7 @@ void wlmtk_desktop_destroy(wlmtk_desktop_t *desktop_ptr)
     for (int i = 0; i <= WLMTK_DESKTOP_LAYER_OVERLAY; ++i) {
         if (NULL == desktop_ptr->layer_ptrs[i]) continue;
         wlmtk_container_remove_element(
-            &desktop_ptr->container,
+            &desktop_ptr->unlock_container,
             wlmtk_layer_element(desktop_ptr->layer_ptrs[i]));
         wlmtk_layer_destroy(desktop_ptr->layer_ptrs[i]);
         desktop_ptr->layer_ptrs[i] = NULL;
@@ -311,7 +341,7 @@ void wlmtk_desktop_destroy(wlmtk_desktop_t *desktop_ptr)
 
     if (NULL != desktop_ptr->background_rectangle_ptr) {
         wlmtk_container_remove_element(
-            &desktop_ptr->container,
+            &desktop_ptr->unlock_container,
             wlmtk_rectangle_element(desktop_ptr->background_rectangle_ptr));
 
         wlmtk_rectangle_destroy(desktop_ptr->background_rectangle_ptr);
@@ -320,12 +350,25 @@ void wlmtk_desktop_destroy(wlmtk_desktop_t *desktop_ptr)
 
     if (NULL != desktop_ptr->curtain_rectangle_ptr) {
         wlmtk_container_remove_element(
-            &desktop_ptr->container,
+            &desktop_ptr->lock_container,
             wlmtk_rectangle_element(desktop_ptr->curtain_rectangle_ptr));
 
         wlmtk_rectangle_destroy(desktop_ptr->curtain_rectangle_ptr);
         desktop_ptr->curtain_rectangle_ptr = NULL;
     }
+
+    if (desktop_ptr->lock_container.super_element.parent_container_ptr) {
+        wlmtk_container_remove_element(
+            &desktop_ptr->container,
+            &desktop_ptr->lock_container.super_element);
+    }
+    wlmtk_container_fini(&desktop_ptr->lock_container);
+    if (desktop_ptr->unlock_container.super_element.parent_container_ptr) {
+        wlmtk_container_remove_element(
+            &desktop_ptr->container,
+            &desktop_ptr->unlock_container.super_element);
+    }
+    wlmtk_container_fini(&desktop_ptr->unlock_container);
 
     wlmtk_container_fini(&desktop_ptr->container);
 
@@ -643,10 +686,23 @@ bool wlmtk_desktop_lock(
         true);
 
     wlmtk_container_add_element(
-        &desktop_ptr->container,
+        &desktop_ptr->lock_container,
         desktop_ptr->lock_element_ptr);
 
+    if (NULL != desktop_ptr->container.pointer_focus_element_ptr) {
+        wlmtk_element_pointer_blur(
+            desktop_ptr->container.pointer_focus_element_ptr);
+    }
+
+    wlmtk_element_set_visible(
+        &desktop_ptr->unlock_container.super_element, false);
+    wlmtk_element_set_visible(
+        &desktop_ptr->lock_container.super_element, true);
     desktop_ptr->locked = true;
+
+    wlmtk_element_pointer_motion(
+        wlmtk_desktop_element(desktop_ptr),
+        &wlmtk_desktop_element(desktop_ptr)->last_pointer_motion_event);
     return true;
 }
 
@@ -664,15 +720,26 @@ bool wlmtk_desktop_unlock(
     }
 
     wlmtk_desktop_lock_unreference(desktop_ptr, element_ptr);
+
+    wlmtk_element_set_visible(
+        &desktop_ptr->unlock_container.super_element, true);
+    wlmtk_element_set_visible(
+        &desktop_ptr->lock_container.super_element, false);
     desktop_ptr->locked = false;
 
     wlmtk_element_set_visible(
         wlmtk_rectangle_element(desktop_ptr->curtain_rectangle_ptr),
         false);
 
-    wl_signal_emit(&desktop_ptr->events.unlock_event, NULL);
+    if (NULL != desktop_ptr->current_workspace_ptr) {
+        wlmtk_workspace_enable(desktop_ptr->current_workspace_ptr, true);
+    }
 
-    wlmtk_workspace_enable(desktop_ptr->current_workspace_ptr, true);
+    wlmtk_element_pointer_motion(
+        wlmtk_desktop_element(desktop_ptr),
+        &wlmtk_desktop_element(desktop_ptr)->last_pointer_motion_event);
+
+    wl_signal_emit(&desktop_ptr->events.unlock_event, NULL);
     return true;
 }
 
@@ -696,7 +763,7 @@ void wlmtk_desktop_lock_unreference(
     if (element_ptr != desktop_ptr->lock_element_ptr) return;
 
     wlmtk_container_remove_element(
-        &desktop_ptr->container,
+        &desktop_ptr->lock_container,
         desktop_ptr->lock_element_ptr);
     desktop_ptr->lock_element_ptr = NULL;
 }
@@ -1026,8 +1093,9 @@ bool _wlmtk_desktop_element_pointer_accepts_motion(
 /**
  * Implements @ref wlmtk_element_vmt_t::pointer_button. Handle button events.
  *
- * When locked, the desktop container will forward the events strictly only to
- * the lock container.
+ * When locked, a grab taken through the desktop since the lock (eg. an X11
+ * menu that waited for the buttons to be released) is cancelled: The pointer
+ * stays with the lock. The lock's own grab (a press on a lock surface) stays.
  *
  * @param element_ptr
  * @param button_event_ptr
@@ -1137,6 +1205,23 @@ bool _wlmtk_desktop_element_keyboard_event(
     // Fall-through: Too bad -- the screen is locked, but the lock element
     // disappeared (crashed?). No more handling of keys here...
     return false;
+}
+
+/* ------------------------------------------------------------------------- */
+/** Handles wlr_output_layout::events::destroy. */
+void _wlmtk_desktop_handle_output_layout_destroy(
+    struct wl_listener *listener_ptr,
+    __UNUSED__ void *data_ptr)
+{
+    wlmtk_desktop_t *desktop_ptr = BS_CONTAINER_OF(
+        listener_ptr, wlmtk_desktop_t, output_layout_destroy_listener);
+    if (NULL == desktop_ptr->wlr_output_layout_ptr) return;
+
+    wlmtk_util_disconnect_listener(
+        &desktop_ptr->output_layout_destroy_listener);
+    wlmtk_util_disconnect_listener(
+        &desktop_ptr->output_layout_change_listener);
+    desktop_ptr->wlr_output_layout_ptr = NULL;
 }
 
 /* ------------------------------------------------------------------------- */
