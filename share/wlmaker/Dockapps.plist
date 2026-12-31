@@ -209,7 +209,7 @@
       );
     };
 
-    // The system tray of Big WindowMaker: A layer-shell client adopted as
+    // System tray (layer-shell client) adopted as a dock-app.
     // dock-app (namespace "wlmaker-dockapp"). As wmsystemtray's -s.
     "big-wm-tray" = {
       Preferences = (
